@@ -155,7 +155,7 @@ async function readNew({ query, reads, asks = [] }: NewRequest): Promise<"full" 
   }
 }
 if (!FILTER) {
-  const readings = [];
+  const readings: string[] = [];
   for (const request of NEW_REQUESTS) {
     const reading = await readNew(request);
     readings.push(reading);
