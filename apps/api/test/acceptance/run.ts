@@ -64,6 +64,9 @@ function checkRoute(route: Route, c: AcceptanceCase): string[] {
   if (!mayMiss && elevationGainM !== null && Math.abs(route.ascentM - elevationGainM) > Math.max(TOLERANCE.elevation * elevationGainM, TOLERANCE.elevationMinM)) {
     problems.push(`${route.ascentM} m of climbing instead of ${elevationGainM} m`);
   }
+  const { busy, unpaved } = route.quality;
+  if (c.busyAtMost !== undefined && busy > c.busyAtMost) problems.push(`${percent(busy)} on busy roads, at most ${percent(c.busyAtMost)} is fine`);
+  if (c.unpavedAtLeast !== undefined && unpaved < c.unpavedAtLeast) problems.push(`${percent(unpaved)} unpaved, at least ${percent(c.unpavedAtLeast)} is possible`);
   for (const p of c.passes ?? []) {
     const km = closestKm(route, p);
     if (km > (p.nearKm ?? 1.5)) problems.push(`passes ${km.toFixed(1)} km from ${p.name}`);

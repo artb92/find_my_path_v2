@@ -31,6 +31,10 @@ export interface AcceptanceCase {
   heads?: Compass;
   /** More than the area has: the closest route may miss the numbers asked (shown with a message), but must climb this much. */
   closestM?: number;
+  /** Largest share of the ride on busy roads, 0 to 1. */
+  busyAtMost?: number;
+  /** Smallest share of the ride off tarmac, 0 to 1. */
+  unpavedAtLeast?: number;
   /** The request must be refused with this error instead of a route. */
   fails?: ErrorCode;
 }
@@ -114,6 +118,12 @@ export const CASES: AcceptanceCase[] = [
   { query: "50 km loop from Sèvres with 1000 m of climbing, repeating the climbs", reads: { distanceKm: 50, elevationGainM: 1000 } },
   // Asks for more than the area has: the closest route comes back with a message.
   { query: "60 km loop from Paris with 2000 m of climbing", reads: { elevationGainM: 2000 }, closestM: 700 },
+  // Paris to Chevreuse and back is about 76 km on quiet roads, so only part of the climbing fits.
+  { query: "70 km loop from Paris with 1200 m of climbing through Chevreuse", reads: { via: ["Chevreuse"], elevationGainM: 1200 }, closestM: 550 },
+
+  // The right kind of road for the bike.
+  { query: "flat 50 km loop from Vincennes", reads: { distanceKm: 50 }, busyAtMost: 0.2 },
+  { query: "boucle de 45 km en gravel depuis Saint-Germain-en-Laye avec 400 m de D+", reads: { bike: "gravel", elevationGainM: 400 }, unpavedAtLeast: 0.25 },
 
   // Areas to ride through.
   {

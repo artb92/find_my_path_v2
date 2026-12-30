@@ -412,7 +412,7 @@ export function createPlannerService({ geocoding, routing, budgetMs = PLAN_BUDGE
         console.info(`planned in ${Date.now() - startedAt} ms with ${routingCalls} routing calls`);
         const climbed = (best.shape as Partial<ClimbShape>).climbs;
         if (climbed?.length) {
-          const times = isLapShape(best.shape) ? `, ridden ${best.shape.laps} times` : "";
+          const times = isLapShape(best.shape) && best.shape.laps > 1 ? `, ridden ${best.shape.laps} times` : "";
           notes.push(`Climbs: ${climbed.map((c) => `${c.name ?? "unnamed road"} (${(c.lengthM / 1000).toFixed(1)} km at ${Math.round(c.avgGrade * 100)}%)`).join(", ")}${times}.`);
         }
         if (penaliseOverlap && best.overlap > 0.25) {

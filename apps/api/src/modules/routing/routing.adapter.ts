@@ -32,11 +32,14 @@ export interface RoutingAdapter {
   route(points: LatLon[], bike: Bike, options?: RouteOptions): Promise<RoutedTrack>;
 }
 
-/** Stock BRouter profiles: all keep bikes off motorways; fastbike prefers smooth paved roads, trekking accepts good tracks. */
-const BROUTER_PROFILES: Record<Bike, string> = {
-  road: "fastbike",
-  gravel: "trekking",
-  trekking: "trekking",
+/**
+ * Stock BRouter profiles: all keep bikes off motorways; fastbike prefers smooth paved roads, trekking accepts good
+ * tracks. Out of the box fastbike and trekking barely mind traffic, and gravel is as happy on tarmac as on tracks.
+ */
+const BROUTER_PROFILES: Record<Bike, { profile: string; settings: Record<string, string> }> = {
+  road: { profile: "fastbike", settings: { consider_traffic: "1" } },
+  gravel: { profile: "gravel", settings: { prefer_unpaved_paths: "1" } },
+  trekking: { profile: "trekking", settings: { consider_traffic: "1" } },
 };
 
 const TIMEOUT_MS = 45_000;
@@ -53,7 +56,9 @@ export function createBrouterAdapter(baseUrl: string): RoutingAdapter {
     async route(points, bike, { avoid = [], signal } = {}) {
       const url = new URL(`${baseUrl.replace(/\/$/, "")}/brouter`);
       url.searchParams.set("lonlats", points.map((p) => `${p.lon.toFixed(6)},${p.lat.toFixed(6)}`).join("|"));
-      url.searchParams.set("profile", BROUTER_PROFILES[bike]);
+      const { profile, settings } = BROUTER_PROFILES[bike];
+      url.searchParams.set("profile", profile);
+      for (const [name, value] of Object.entries(settings)) url.searchParams.set(`profile:${name}`, value);
       url.searchParams.set("alternativeidx", "0");
       url.searchParams.set("format", "geojson");
       url.searchParams.set("profile:pass2coefficient", SKIP_EXACT_PASS);
