@@ -53,4 +53,6 @@ pnpm lint && pnpm typecheck && pnpm test
 pnpm test:acceptance   # every query in apps/api/test/acceptance/queries.ts, against the running app (docker compose up)
 ```
 
+The acceptance run ends with quality scores (time, busy, unpaved and repeated roads) to compare engines by, and counts how many of `new-requests.ts` the app reads. Neither can fail the run. Every pull request also runs lint, type checks, unit tests and the build on GitHub.
+
 `pnpm dev` expects BRouter on `localhost:17777` and Ollama on `localhost:11434` (for example `docker compose up brouter ollama`, with their ports published).

@@ -1,9 +1,9 @@
-import type { Compass, LatLon, Pin, PlaceRef, Route, RouteIntent, RouteWaypoint, TrackPoint } from "@find-my-path/shared";
+import type { Compass, LatLon, Pin, PlaceRef, Route, RouteIntent, RouteQuality, RouteWaypoint, TrackPoint } from "@find-my-path/shared";
 import { createLimiter, mapWithConcurrency } from "../../lib/concurrency";
 import { DomainError } from "../../lib/errors";
 import type { ClimbIndex } from "../climbs";
 import type { GeocodedPlace, GeocodingService } from "../geocoding";
-import type { NoGoZone, RoutedTrack, RoutingAdapter } from "../routing";
+import type { NoGoZone, Road, RoutedTrack, RoutingAdapter } from "../routing";
 import { angleDiffDeg, bearingDeg, destination, elevationStats, haversineM, localPlane, overlapRatio, pathLengthM, trackLengthM, trimSpurs } from "./planner.geometry";
 import { climbLaps, climbLoops, isLapShape, type ClimbShape } from "./planner.climbs";
 import { bentLegs, ellipseLoop, loopThrough, outAndBack, scaleForLength, type Shape } from "./planner.shapes";
@@ -62,10 +62,12 @@ interface Candidate {
   lapParts?: LapParts;
 }
 
+type LapPart = Omit<RoutedTrack, "roads">;
+
 interface LapParts {
-  there: RoutedTrack;
-  once: RoutedTrack;
-  home: RoutedTrack;
+  there: LapPart;
+  once: LapPart;
+  home: LapPart;
 }
 
 function distanceError(c: Candidate, t: Targets) {
@@ -101,6 +103,15 @@ const laps = (c: Candidate) => (isLapShape(c.shape) ? c.shape.laps : 0);
  */
 function score(c: Candidate, t: Targets, penaliseOverlap: boolean) {
   return 2 * distanceError(c, t) + 1.5 * elevationError(c.ascentM, t) + (penaliseOverlap ? 3 * c.overlap : 0) + 0.05 * laps(c) + ride(c);
+}
+
+/**
+ * Lower is better, when no candidate matches the request: how far from the numbers it lands. Laps are
+ * then what the rider asked for, and how pleasant the ride is can't make up for missing the climbing.
+ */
+function missScore(c: Candidate, t: Targets, penaliseOverlap: boolean) {
+  const overlapWeight = !penaliseOverlap ? 0 : t.elevationM === null ? 3 : 1;
+  return 2 * distanceError(c, t) + 1.5 * elevationError(c.ascentM, t) + overlapWeight * c.overlap;
 }
 
 /** Climbing once the distance is tuned; laps already ride the hill the best number of times. */
@@ -216,13 +227,18 @@ export function createPlannerService({ geocoding, routing, budgetMs = PLAN_BUDGE
 
         // The router drops requests beyond the ones it can run at once, and laps make several per shape.
         const limit = createLimiter(PARALLEL_ROUTES);
-        const route = (points: LatLon[]) =>
+        // Trimming and laps keep the router's own points, so the road each one is on is found again by identity.
+        const roadTo = new WeakMap<TrackPoint, Road>();
+        const route = (points: LatLon[]): Promise<LapPart> =>
           limit(() => {
             routingCalls++;
             return routing.route(points, intent.bike, { avoid: zones, signal: routeSignal });
+          }).then((routed) => {
+            routed.track.forEach((p, i) => roadTo.set(p, routed.roads[i]!));
+            return routed;
           });
         // One lap is routed once per hill and ridden as many times as asked.
-        const lapRoutes = new Map<string, Promise<RoutedTrack>>();
+        const lapRoutes = new Map<string, ReturnType<typeof route>>();
         function routeLap(lap: LatLon[]) {
           const key = lap.map((p) => `${p.lon},${p.lat}`).join("|");
           if (!lapRoutes.has(key)) lapRoutes.set(key, route(lap));
@@ -230,7 +246,7 @@ export function createPlannerService({ geocoding, routing, budgetMs = PLAN_BUDGE
         }
 
         /** The ride to the hill, the laps, and the last lap and ride home, joined into one track. */
-        function joinLaps(laps: number, { there, once, home }: LapParts): RoutedTrack {
+        function joinLaps(laps: number, { there, once, home }: LapParts): LapPart {
           const again = Array.from({ length: laps - 1 }, () => once.track.slice(1)).flat();
           return {
             track: [...there.track, ...again, ...home.track.slice(1)],
@@ -240,7 +256,7 @@ export function createPlannerService({ geocoding, routing, budgetMs = PLAN_BUDGE
 
         async function evaluate(shape: Shape, scale: number): Promise<Candidate | null> {
           const waypoints = moveOutOfZones(shape.waypoints(scale), zones);
-          let routed: RoutedTrack;
+          let routed: LapPart;
           let lapParts: LapParts | undefined;
           try {
             if (isLapShape(shape)) {
@@ -266,7 +282,7 @@ export function createPlannerService({ geocoding, routing, budgetMs = PLAN_BUDGE
           return candidate(shape, scale, waypoints, routed, lapParts);
         }
 
-        function candidate(shape: Shape, scale: number, waypoints: LatLon[], routed: RoutedTrack, lapParts?: LapParts): Candidate | null {
+        function candidate(shape: Shape, scale: number, waypoints: LatLon[], routed: LapPart, lapParts?: LapParts): Candidate | null {
           let track = routed.track;
           if (entersZone(track, zones)) return null;
           if (penaliseOverlap && !lapParts) track = trimSpurs(track, { keep: [...keep, ...(shape.keep ?? [])] });
@@ -392,7 +408,7 @@ export function createPlannerService({ geocoding, routing, budgetMs = PLAN_BUDGE
         const matching = refined.filter((c) => withinTolerance(c, targets));
         const best = matching.length
           ? matching.sort((a, b) => score(a, targets, penaliseOverlap) - score(b, targets, penaliseOverlap))[0]!
-          : refined.sort((a, b) => score(a, targets, penaliseOverlap) - ride(a) - (score(b, targets, penaliseOverlap) - ride(b)))[0]!;
+          : refined.sort((a, b) => missScore(a, targets, penaliseOverlap) - missScore(b, targets, penaliseOverlap))[0]!;
         console.info(`planned in ${Date.now() - startedAt} ms with ${routingCalls} routing calls`);
         const climbed = (best.shape as Partial<ClimbShape>).climbs;
         if (climbed?.length) {
@@ -418,6 +434,7 @@ export function createPlannerService({ geocoding, routing, budgetMs = PLAN_BUDGE
           bike: intent.bike,
           isLoop,
           notes,
+          quality: rideQuality(best.track, roadTo),
           missed: matching.length ? null : missedTargets(best, targets),
         };
       } finally {
@@ -425,6 +442,13 @@ export function createPlannerService({ geocoding, routing, budgetMs = PLAN_BUDGE
       }
     },
   };
+}
+
+function rideQuality(track: TrackPoint[], roadTo: WeakMap<TrackPoint, Road>): RouteQuality {
+  const totalM = Math.max(trackLengthM(track), 1);
+  const share = (kind: keyof Road) =>
+    track.reduce((sum, p, i) => (i > 0 && roadTo.get(p)?.[kind] ? sum + trackLengthM([track[i - 1]!, p]) : sum), 0) / totalM;
+  return { busy: share("busy"), unpaved: share("unpaved"), repeated: overlapRatio(track) };
 }
 
 const point = ({ lat, lon }: LatLon): LatLon => ({ lat, lon });

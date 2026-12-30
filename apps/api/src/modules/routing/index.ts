@@ -1,1 +1,1 @@
-export { createBrouterAdapter, createFakeRoutingAdapter, type NoGoZone, type RoutedTrack, type RoutingAdapter } from "./routing.adapter";
+export { createBrouterAdapter, createFakeRoutingAdapter, type NoGoZone, type Road, type RoutedTrack, type RoutingAdapter } from "./routing.adapter";

@@ -29,8 +29,8 @@ export interface AcceptanceCase {
   avoids?: Place[];
   /** Loops only: the compass side the farthest point must be on, within 60°. */
   heads?: Compass;
-  /** The closest route found may miss the numbers asked (shown with a message) without failing. */
-  mayMiss?: boolean;
+  /** More than the area has: the closest route may miss the numbers asked (shown with a message), but must climb this much. */
+  closestM?: number;
   /** The request must be refused with this error instead of a route. */
   fails?: ErrorCode;
 }
@@ -113,7 +113,7 @@ export const CASES: AcceptanceCase[] = [
   { query: "boucle de 80 km depuis Chevreuse avec 1400 m de D+", reads: { distanceKm: 80, elevationGainM: 1400 } },
   { query: "50 km loop from Sèvres with 1000 m of climbing, repeating the climbs", reads: { distanceKm: 50, elevationGainM: 1000 } },
   // Asks for more than the area has: the closest route comes back with a message.
-  { query: "60 km loop from Paris with 2000 m of climbing", reads: { elevationGainM: 2000 }, mayMiss: true },
+  { query: "60 km loop from Paris with 2000 m of climbing", reads: { elevationGainM: 2000 }, closestM: 700 },
 
   // Areas to ride through.
   {

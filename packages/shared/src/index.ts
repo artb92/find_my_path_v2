@@ -81,6 +81,15 @@ export interface RouteTargets {
   elevationGainM: number | null;
 }
 
+/** Shares of the ride's length, 0 to 1. */
+export interface RouteQuality {
+  /** On trunk, primary or secondary roads with no cycle lane. */
+  busy: number;
+  unpaved: number;
+  /** On roads ridden more than once. */
+  repeated: number;
+}
+
 export interface Route {
   track: TrackPoint[];
   distanceM: number;
@@ -91,6 +100,7 @@ export interface Route {
   bike: Bike;
   isLoop: boolean;
   notes: string[];
+  quality: RouteQuality;
   /** What the route doesn't match in the request, when no route could: it's then the closest found. */
   missed: string | null;
 }

@@ -15,6 +15,7 @@ const route: Route = {
   bike: "road",
   isLoop: true,
   notes: [],
+  quality: { busy: 0, unpaved: 0, repeated: 0 },
   missed: null,
 };
 
