@@ -7,6 +7,8 @@ coverage/
 !.env.example
 .claude/settings.local.json
 *.log
+data/roads/
+__pycache__/
 .DS_Store
 apps/web/public/maplibre/
 apps/web/next-env.d.ts

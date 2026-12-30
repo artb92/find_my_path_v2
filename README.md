@@ -41,6 +41,7 @@ route ──► map, elevation profile, GPX
 - `packages/shared`: request and response types shared by both.
 - `docker/brouter`: BRouter server image; downloads its routing tiles on first start.
 - `tools/climbs` → `data/climbs`: every climb in the area (bottom, top, length, gain, grade), found offline from Overture Maps roads and Copernicus elevation. Rebuild with `docker compose run --rm climbs`.
+- `tools/roads` → `data/roads`: the road network with climbing, surface, traffic and turn restrictions, for the route engine that will replace BRouter (`apps/api` module `roads`; not used by the app yet). Build it with `docker compose run --rm roads` (about 400 MB of OpenStreetMap data to download, then a minute). Sources to credit: © OpenStreetMap contributors (ODbL) and IGN RGE ALTI (Licence Ouverte 2.0).
 
 When no route matches the request within 10% on distance and 20% on climbing, the closest one found is returned with a message saying what it misses. Hilly loops chain real climbs, zigzagging between them and riding one twice when there is nothing else around.
 
