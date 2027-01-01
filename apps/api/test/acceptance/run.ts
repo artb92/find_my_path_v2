@@ -4,6 +4,7 @@
  *   pnpm test:acceptance [base URL, default http://localhost:3000/api] [text filter]
  */
 import type { ApiError, Compass, LatLon, ParseResponse, PlaceRef, Route, RouteIntent } from "@find-my-path/shared";
+import { NEW_REQUESTS, type NewRequest } from "./new-requests";
 import { CASES, type AcceptanceCase } from "./queries";
 
 const BASE = process.argv[2] ?? "http://localhost:3000/api";
@@ -31,6 +32,7 @@ function haversineKm(a: LatLon, b: LatLon) {
   return 12_742 * Math.asin(Math.sqrt(h));
 }
 
+const percent = (share: number) => `${Math.round(share * 100)}%`;
 const closestKm = (route: Route, p: LatLon) => Math.min(...route.track.map(([lon, lat]) => haversineKm(p, { lat, lon })));
 const placeText = (ref: PlaceRef | null) => (ref === null ? null : ref.type === "pin" ? `pin:${ref.label}` : ref.text);
 const has = (text: string | null, name: string) => text !== null && text.toLowerCase().includes(name.toLowerCase());
@@ -53,13 +55,18 @@ function checkReading(intent: RouteIntent, reads: NonNullable<AcceptanceCase["re
 function checkRoute(route: Route, c: AcceptanceCase): string[] {
   const problems: string[] = [];
   const { distanceKm, elevationGainM } = route.targets;
-  if (route.missed && !c.mayMiss) problems.push(`missed the request: ${route.missed}`);
-  if (!c.mayMiss && distanceKm !== null && Math.abs(route.distanceM / 1000 - distanceKm) > TOLERANCE.distance * distanceKm) {
+  const mayMiss = c.closestM !== undefined;
+  if (mayMiss && route.ascentM < c.closestM!) problems.push(`the closest route climbs ${route.ascentM} m, at least ${c.closestM} m is possible`);
+  if (route.missed && !mayMiss) problems.push(`missed the request: ${route.missed}`);
+  if (!mayMiss && distanceKm !== null && Math.abs(route.distanceM / 1000 - distanceKm) > TOLERANCE.distance * distanceKm) {
     problems.push(`${(route.distanceM / 1000).toFixed(0)} km instead of ${distanceKm} km`);
   }
-  if (!c.mayMiss && elevationGainM !== null && Math.abs(route.ascentM - elevationGainM) > Math.max(TOLERANCE.elevation * elevationGainM, TOLERANCE.elevationMinM)) {
+  if (!mayMiss && elevationGainM !== null && Math.abs(route.ascentM - elevationGainM) > Math.max(TOLERANCE.elevation * elevationGainM, TOLERANCE.elevationMinM)) {
     problems.push(`${route.ascentM} m of climbing instead of ${elevationGainM} m`);
   }
+  const { busy, unpaved } = route.quality;
+  if (c.busyAtMost !== undefined && busy > c.busyAtMost) problems.push(`${percent(busy)} on busy roads, at most ${percent(c.busyAtMost)} is fine`);
+  if (c.unpavedAtLeast !== undefined && unpaved < c.unpavedAtLeast) problems.push(`${percent(unpaved)} unpaved, at least ${percent(c.unpavedAtLeast)} is possible`);
   for (const p of c.passes ?? []) {
     const km = closestKm(route, p);
     if (km > (p.nearKm ?? 1.5)) problems.push(`passes ${km.toFixed(1)} km from ${p.name}`);
@@ -79,17 +86,24 @@ function checkRoute(route: Route, c: AcceptanceCase): string[] {
   return problems;
 }
 
-async function run(c: AcceptanceCase): Promise<{ ok: boolean; line: string }> {
+interface Result {
+  ok: boolean;
+  line: string;
+  ms: number;
+  route?: Route;
+}
+
+async function run(c: AcceptanceCase): Promise<Result> {
   const pins = c.pins ?? [];
   const started = performance.now();
-  const seconds = () => ((performance.now() - started) / 1000).toFixed(1);
   let problems: string[] = [];
   let summary = "";
+  let route: Route | undefined;
   try {
     const { intent } = await post<ParseResponse>("intent", { query: c.query, pins });
     problems = c.reads ? checkReading(intent, c.reads) : [];
-    const route = await post<Route>("routes", { intent, pins });
-    summary = `${(route.distanceM / 1000).toFixed(0)} km, ${route.ascentM} m up${route.missed ? " (closest found)" : ""}`;
+    route = await post<Route>("routes", { intent, pins });
+    summary = `${(route.distanceM / 1000).toFixed(0)} km, ${route.ascentM} m up${route.missed ? " (closest found)" : ""}, ${percent(route.quality.busy)} busy roads, ${percent(route.quality.unpaved)} unpaved, ${percent(route.quality.repeated)} repeated`;
     problems.push(...checkRoute(route, c));
     if (c.fails) problems.push(`expected ${c.fails}, got a route`);
   } catch (err) {
@@ -97,17 +111,60 @@ async function run(c: AcceptanceCase): Promise<{ ok: boolean; line: string }> {
     summary = `${err.code}: ${err.message}`;
     if (err.code !== c.fails) problems.push(c.fails ? `expected ${c.fails}` : "no route");
   }
-  if (performance.now() - started > LIMIT_MS) problems.push(`took more than ${LIMIT_MS / 1000} s`);
+  const ms = performance.now() - started;
+  if (ms > LIMIT_MS) problems.push(`took more than ${LIMIT_MS / 1000} s`);
   const ok = problems.length === 0;
-  return { ok, line: `${ok ? "ok  " : "FAIL"} ${seconds().padStart(4)} s  ${c.query}\n            ${summary}${ok ? "" : `\n            ✗ ${problems.join("\n            ✗ ")}`}` };
+  return { ok, ms, route, line: `${ok ? "ok  " : "FAIL"} ${(ms / 1000).toFixed(1).padStart(4)} s  ${c.query}\n            ${summary}${ok ? "" : `\n            ✗ ${problems.join("\n            ✗ ")}`}` };
 }
 
 const cases = CASES.filter((c) => !FILTER || c.query.toLowerCase().includes(FILTER));
-let failures = 0;
+const results: Result[] = [];
 for (const c of cases) {
-  const { ok, line } = await run(c);
-  if (!ok) failures++;
-  console.log(line);
+  results.push(await run(c));
+  console.log(results.at(-1)!.line);
 }
+const failures = results.filter((r) => !r.ok).length;
 console.log(`\n${cases.length - failures}/${cases.length} acceptance queries pass`);
+
+/** Scores to compare engines by. They don't fail the run. */
+function scoreLine(name: string, group: Result[]) {
+  if (group.length === 0) return;
+  const mean = (of: (route: Route) => number) => percent(group.reduce((sum, r) => sum + of(r.route!), 0) / group.length);
+  const times = group.map((r) => r.ms / 1000).sort((a, b) => a - b);
+  console.log(
+    `${name} (${group.length}): median ${times[times.length >> 1]!.toFixed(1)} s, slowest ${times.at(-1)!.toFixed(1)} s, ` +
+      `${mean((r) => r.quality.busy)} busy roads, ${mean((r) => r.quality.unpaved)} unpaved, ${mean((r) => r.quality.repeated)} repeated`,
+  );
+}
+const loops = results.filter((r) => r.route?.isLoop);
+scoreLine("Loops", loops);
+scoreLine("Loops with climbing asked", loops.filter((r) => r.route!.targets.elevationGainM !== null));
+scoreLine("From A to B", results.filter((r) => r.route && !r.route.isLoop));
+
+/** Requests the app should learn to read. Reported, not required, until it does. */
+async function readNew({ query, reads, asks = [] }: NewRequest): Promise<"full" | "warned" | "misread"> {
+  try {
+    const { intent, notes } = await post<ParseResponse>("intent", { query, pins: [] });
+    const problems = checkReading(intent, reads);
+    // "Contains the name" is enough for the queries above; here extra words in a place are a misreading.
+    if (reads.start && placeText(intent.start)?.toLowerCase() !== reads.start.toLowerCase()) problems.push(`read start as ${placeText(intent.start)}`);
+    const extra = [...intent.via.map((v) => placeText(v.place)), ...intent.avoid.map(placeText)].length - (reads.via?.length ?? 0) - (reads.avoid?.length ?? 0);
+    if (extra > 0) problems.push("read a place that isn't one");
+    if (problems.length === 0 && asks.length === 0) return "full";
+    return notes.length ? "warned" : "misread";
+  } catch (err) {
+    if (err instanceof RequestFailed) return "warned";
+    throw err;
+  }
+}
+if (!FILTER) {
+  const readings: string[] = [];
+  for (const request of NEW_REQUESTS) {
+    const reading = await readNew(request);
+    readings.push(reading);
+    if (reading === "misread") console.log(`misread without a warning: ${request.query}`);
+  }
+  const count = (kind: string) => readings.filter((r) => r === kind).length;
+  console.log(`New requests (${readings.length}): ${count("full")} read in full, ${count("warned")} with a warning, ${count("misread")} misread without one`);
+}
 process.exitCode = failures ? 1 : 0;

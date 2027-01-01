@@ -13,8 +13,16 @@ export interface RouteOptions {
   signal?: AbortSignal;
 }
 
+export interface Road {
+  /** Trunk, primary or secondary, with no cycle lane. */
+  busy: boolean;
+  unpaved: boolean;
+}
+
 export interface RoutedTrack {
   track: TrackPoint[];
+  /** The road leading to each point of the track. */
+  roads: Road[];
   /** Traffic lights along the way: stop-and-go riding, and a sign of a dense town centre. */
   trafficLights: number;
 }
@@ -24,11 +32,14 @@ export interface RoutingAdapter {
   route(points: LatLon[], bike: Bike, options?: RouteOptions): Promise<RoutedTrack>;
 }
 
-/** Stock BRouter profiles: all keep bikes off motorways; fastbike prefers smooth paved roads, trekking accepts good tracks. */
-const BROUTER_PROFILES: Record<Bike, string> = {
-  road: "fastbike",
-  gravel: "trekking",
-  trekking: "trekking",
+/**
+ * Stock BRouter profiles: all keep bikes off motorways; fastbike prefers smooth paved roads, trekking accepts good
+ * tracks. Out of the box fastbike and trekking barely mind traffic, and gravel is as happy on tarmac as on tracks.
+ */
+const BROUTER_PROFILES: Record<Bike, { profile: string; settings: Record<string, string> }> = {
+  road: { profile: "fastbike", settings: { consider_traffic: "1" } },
+  gravel: { profile: "gravel", settings: { prefer_unpaved_paths: "1" } },
+  trekking: { profile: "trekking", settings: { consider_traffic: "1" } },
 };
 
 const TIMEOUT_MS = 45_000;
@@ -45,7 +56,9 @@ export function createBrouterAdapter(baseUrl: string): RoutingAdapter {
     async route(points, bike, { avoid = [], signal } = {}) {
       const url = new URL(`${baseUrl.replace(/\/$/, "")}/brouter`);
       url.searchParams.set("lonlats", points.map((p) => `${p.lon.toFixed(6)},${p.lat.toFixed(6)}`).join("|"));
-      url.searchParams.set("profile", BROUTER_PROFILES[bike]);
+      const { profile, settings } = BROUTER_PROFILES[bike];
+      url.searchParams.set("profile", profile);
+      for (const [name, value] of Object.entries(settings)) url.searchParams.set(`profile:${name}`, value);
       url.searchParams.set("alternativeidx", "0");
       url.searchParams.set("format", "geojson");
       url.searchParams.set("profile:pass2coefficient", SKIP_EXACT_PASS);
@@ -75,9 +88,32 @@ export function createBrouterAdapter(baseUrl: string): RoutingAdapter {
         if (ele !== undefined) lastEle = ele;
         return [lon!, lat!, lastEle];
       });
-      return { track, trafficLights: countTrafficLights(feature.properties?.messages ?? []) };
+      const messages = feature.properties?.messages ?? [];
+      return { track, roads: roadsAlong(track, messages), trafficLights: countTrafficLights(messages) };
     },
   };
+}
+
+const BUSY = /\bhighway=(?:trunk|primary|secondary)(?:_link)?(?!\S)/;
+const CYCLE_LANE = /\bcycleway(?::\w+)?=(?:lane|track|share_busway|opposite_lane|opposite_track)(?!\S)/;
+const PAVED = /\bsurface=(?:paved|asphalt|concrete|paving_stones|sett|cobblestone|metal|wood)(?!\S)|\btracktype=grade1(?!\S)/;
+const UNPAVED = /\bhighway=(?:track|path|bridleway)(?!\S)|\bsurface=/;
+
+export const roadOf = (wayTags: string): Road => ({
+  busy: BUSY.test(wayTags) && !CYCLE_LANE.test(wayTags),
+  unpaved: UNPAVED.test(wayTags) && !PAVED.test(wayTags),
+});
+
+/** Each message row covers the track up to the point it names, in millionths of a degree. */
+function roadsAlong(track: TrackPoint[], [header, ...rows]: string[][]): Road[] {
+  const [lon, lat, tags] = ["Longitude", "Latitude", "WayTags"].map((name) => header?.indexOf(name) ?? -1) as [number, number, number];
+  const stretches = rows.map((row) => ({ end: `${row[lon]},${row[lat]}`, road: roadOf(row[tags] ?? "") }));
+  let at = 0;
+  return track.map(([x, y], i) => {
+    const { end, road } = stretches[at] ?? { end: "", road: roadOf("") };
+    if (i > 0 && at < stretches.length - 1 && end === `${Math.round(x * 1e6)},${Math.round(y * 1e6)}`) at++;
+    return road;
+  });
 }
 
 function countTrafficLights([header, ...rows]: string[][]): number {
@@ -89,6 +125,7 @@ function countTrafficLights([header, ...rows]: string[][]): number {
 /** Straight lines densified every ~50 m, with elevation from `elevationAt`. Ignores no-go zones. For tests. */
 export function createFakeRoutingAdapter(
   elevationAt: (p: LatLon) => number = () => 0,
+  roadAt: (p: TrackPoint) => Road = () => ({ busy: false, unpaved: false }),
 ): RoutingAdapter & { calls: LatLon[][]; avoided: NoGoZone[][] } {
   const calls: LatLon[][] = [];
   const avoided: NoGoZone[][] = [];
@@ -109,7 +146,7 @@ export function createFakeRoutingAdapter(
           track.push([p.lon, p.lat, elevationAt(p)]);
         }
       }
-      return { track, trafficLights: 0 };
+      return { track, roads: track.map(roadAt), trafficLights: 0 };
     },
   };
 }

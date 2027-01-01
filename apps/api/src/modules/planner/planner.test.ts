@@ -103,6 +103,16 @@ describe("planner", () => {
     expect(passesNear(route.track, places.meudon)).toBe(true);
   });
 
+  it("reports how much of the ride is on busy roads", async () => {
+    const fake = createFakeGeocoder(places);
+    const geocoding = createGeocodingService({ ban: fake, photon: fake, serviceArea: { bbox: [1.44, 48.12, 3.56, 49.24], name: "Île-de-France" } });
+    const halfway = (places.versailles.lon + places.paris.lon) / 2;
+    const routing = createFakeRoutingAdapter(undefined, ([lon]) => ({ busy: lon > halfway, unpaved: false }));
+    const route = await createPlannerService({ geocoding, routing }).plan(intent({ end: text("Paris") }), []);
+    expect(route.quality.busy).toBeCloseTo(0.5, 1);
+    expect(route.quality).toMatchObject({ unpaved: 0, repeated: 0 });
+  });
+
   it("accepts a pin as the start", async () => {
     const { planner } = setup();
     const pins: Pin[] = [{ label: "A", lat: 48.75, lon: 2.3 }];
@@ -176,6 +186,14 @@ describe("planner", () => {
     expect(route.missed).toBeNull();
     expect(Math.abs(route.ascentM - 750)).toBeLessThanOrEqual(750 * TOLERANCE.elevation);
     expect(Math.abs(route.distanceM - 80_000) / 80_000).toBeLessThanOrEqual(TOLERANCE.distance);
+  });
+
+  it("prefers laps to a flat loop when neither reaches the climbing asked", async () => {
+    const [climb] = easternClimbs();
+    const { planner } = setup(hillsToTheEast, [climb!]);
+    const route = await planner.plan(intent({ distanceKm: 80, elevationGainM: 4000 }), []);
+    expect(route.missed).not.toBeNull();
+    expect(route.notes.join(" ")).toMatch(/ridden \d+ times/);
   });
 
   it("rides the laps around the place the rider named for them", async () => {
