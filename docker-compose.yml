@@ -58,7 +58,17 @@ services:
       - ./data/climbs:/out
       - climbs-cache:/tools/cache
 
+  # Builds data/roads from OpenStreetMap and IGN elevation: docker compose run --rm roads
+  roads:
+    build: tools/roads
+    profiles: ["tools"]
+    command: ["--bbox", "1.44,48.12,3.56,49.24", "--out", "/out/ile-de-france.bin"]
+    volumes:
+      - ./data/roads:/out
+      - roads-cache:/tools/cache
+
 volumes:
   climbs-cache:
+  roads-cache:
   brouter-segments:
   ollama-models:
