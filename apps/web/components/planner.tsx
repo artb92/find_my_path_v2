@@ -188,6 +188,7 @@ export function Planner() {
                 <div>
                   <h2 className="mb-2 text-xs font-medium text-ink-2">Elevation</h2>
                   <ElevationProfile track={route.track} hoverIndex={hoverIndex} onHover={setHoverIndex} />
+                  <p className="mt-2 text-xs text-ink-3">{route.credit}</p>
                 </div>
                 {notes.length > 0 && (
                   <ul className="flex flex-col gap-1 text-sm text-ink-2">

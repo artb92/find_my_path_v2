@@ -256,7 +256,7 @@ describe("planner", () => {
 
   it("stops starting new routing calls once the time budget is spent", async () => {
     const fake = createFakeRoutingAdapter(hillsToTheEast);
-    const slowRouting = { route: async (...args: Parameters<typeof fake.route>) => (await sleep(40), fake.route(...args)) };
+    const slowRouting = { credit: fake.credit, route: async (...args: Parameters<typeof fake.route>) => (await sleep(40), fake.route(...args)) };
     const geocoding = createGeocodingService({
       ban: createFakeGeocoder(places),
       photon: createFakeGeocoder(places),
@@ -272,6 +272,7 @@ describe("planner", () => {
   it("drops routing calls still running at the cutoff and keeps the route already found", async () => {
     const fake = createFakeRoutingAdapter();
     const hangingRouting = {
+      credit: fake.credit,
       route: async (...args: Parameters<typeof fake.route>) => {
         if (fake.calls.length === 0) return fake.route(...args);
         const signal = args[2]?.signal;

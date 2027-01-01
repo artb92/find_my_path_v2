@@ -101,6 +101,8 @@ export interface Route {
   isLoop: boolean;
   notes: string[];
   quality: RouteQuality;
+  /** Where the roads and elevation come from, to show with the route: their licences ask for it. */
+  credit: string;
   /** What the route doesn't match in the request, when no route could: it's then the closest found. */
   missed: string | null;
 }

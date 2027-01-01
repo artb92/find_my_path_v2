@@ -8,6 +8,10 @@ const BboxSchema = z
 const EnvSchema = z.object({
   PORT: z.coerce.number().int().default(8787),
   BROUTER_URL: z.url().default("http://localhost:17777"),
+  /** Who finds the roads: a BRouter server, or our own engine on the file tools/roads builds. */
+  ROUTING_ENGINE: z.enum(["brouter", "memory"]).default("brouter"),
+  /** Relative paths start from where the API runs. */
+  ROADS_FILE: z.string().default("../../data/roads/ile-de-france.bin"),
   /** Who reads free-text requests: a free local model (Ollama) or Claude. */
   INTENT_PROVIDER: z.enum(["ollama", "anthropic"]).default("ollama"),
   OLLAMA_URL: z.url().default("http://localhost:11434"),

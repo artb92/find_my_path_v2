@@ -435,6 +435,7 @@ export function createPlannerService({ geocoding, routing, budgetMs = PLAN_BUDGE
           isLoop,
           notes,
           quality: rideQuality(best.track, roadTo),
+          credit: routing.credit,
           missed: matching.length ? null : missedTargets(best, targets),
         };
       } finally {

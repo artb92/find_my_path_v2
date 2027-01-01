@@ -28,6 +28,8 @@ export interface RoutedTrack {
 }
 
 export interface RoutingAdapter {
+  /** Who to credit for the roads and elevation. */
+  credit: string;
   /** Rideable track through the given points, in order. */
   route(points: LatLon[], bike: Bike, options?: RouteOptions): Promise<RoutedTrack>;
 }
@@ -53,6 +55,7 @@ const SKIP_EXACT_PASS = "-1";
 
 export function createBrouterAdapter(baseUrl: string): RoutingAdapter {
   return {
+    credit: "Roads © OpenStreetMap contributors",
     async route(points, bike, { avoid = [], signal } = {}) {
       const url = new URL(`${baseUrl.replace(/\/$/, "")}/brouter`);
       url.searchParams.set("lonlats", points.map((p) => `${p.lon.toFixed(6)},${p.lat.toFixed(6)}`).join("|"));
@@ -130,6 +133,7 @@ export function createFakeRoutingAdapter(
   const calls: LatLon[][] = [];
   const avoided: NoGoZone[][] = [];
   return {
+    credit: "Fake roads",
     calls,
     avoided,
     async route(points, _bike, { avoid = [] } = {}) {
