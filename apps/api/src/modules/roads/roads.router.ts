@@ -2,7 +2,7 @@ import type { Bike, LatLon, TrackPoint } from "@find-my-path/shared";
 import { DomainError } from "../../lib/errors";
 import type { NoGoZone, Road, RoutedTrack, RoutingAdapter } from "../routing";
 import { arcCosts, type ArcCosts } from "./roads.costs";
-import type { RoadNetwork } from "./roads.file";
+import { loadRoadNetwork, type RoadNetwork } from "./roads.file";
 import { createRoadGraph, CYCLE_LANE, TRAFFIC_LIGHTS, type Snap } from "./roads.graph";
 import { createSearch } from "./roads.search";
 
@@ -13,6 +13,8 @@ const SNAP_TASTE_M = 25;
 
 const BUSY_CLASSES = new Set(["trunk", "primary", "secondary"]);
 const UNPAVED_SURFACES = new Set(["good_gravel", "rough"]);
+
+const CREDIT = "Roads © OpenStreetMap contributors. Elevation: IGN RGE ALTI";
 
 /** Routes on the road network held in memory. */
 export function createRoadRouter(net: RoadNetwork): RoutingAdapter {
@@ -71,7 +73,7 @@ export function createRoadRouter(net: RoadNetwork): RoutingAdapter {
   }
 
   return {
-    credit: "Roads © OpenStreetMap contributors. Elevation: IGN RGE ALTI",
+    credit: CREDIT,
     async route(points, bike, { avoid = [], signal } = {}): Promise<RoutedTrack> {
       const taste = costsFor(bike);
       const blocked = edgesIn(avoid);
@@ -105,4 +107,25 @@ export function createRoadRouter(net: RoadNetwork): RoutingAdapter {
       return { track, roads, trafficLights };
     },
   };
+}
+
+/**
+ * The router for a file tools/roads builds. Without the file the app still starts: route requests say
+ * what's missing, and the first one after the file is built loads it.
+ */
+export async function openRoadRouter(path: string): Promise<RoutingAdapter> {
+  let router: Promise<RoutingAdapter> | null = null;
+  const open = () =>
+    (router ??= loadRoadNetwork(path)
+      .then(createRoadRouter)
+      .catch((err: NodeJS.ErrnoException) => {
+        router = null;
+        if (err.code !== "ENOENT") throw err;
+        console.warn(`No road map file at ${path}. Build it with: docker compose run --rm roads`);
+        throw new DomainError("upstream_unavailable", "The road map file is missing. Build it with: docker compose run --rm roads");
+      }));
+  await open().catch((err) => {
+    if (!(err instanceof DomainError)) throw err;
+  });
+  return { credit: CREDIT, route: async (...args) => (await open()).route(...args) };
 }

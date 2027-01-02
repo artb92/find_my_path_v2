@@ -11,7 +11,7 @@ import {
   type IntentLlmAdapter,
 } from "./modules/intent";
 import { createPlannerService, plannerRoutes } from "./modules/planner";
-import { createRoadRouter, loadRoadNetwork } from "./modules/roads";
+import { openRoadRouter } from "./modules/roads";
 import { createBrouterAdapter, type RoutingAdapter } from "./modules/routing";
 
 interface AppDeps {
@@ -36,7 +36,7 @@ export async function createAppFromConfig(config: Config) {
   return createApp({
     climbs,
     llm: intentAdapter(config),
-    routing: config.ROUTING_ENGINE === "memory" ? createRoadRouter(await loadRoadNetwork(config.ROADS_FILE)) : createBrouterAdapter(config.BROUTER_URL),
+    routing: config.ROUTING_ENGINE === "memory" ? await openRoadRouter(config.ROADS_FILE) : createBrouterAdapter(config.BROUTER_URL),
     geocoding: createGeocodingService({
       ban: createBanGeocoder(config.GEOCODER_BAN_URL),
       photon: createPhotonGeocoder(config.GEOCODER_PHOTON_URL),
