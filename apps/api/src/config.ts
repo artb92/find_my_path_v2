@@ -25,6 +25,8 @@ const EnvSchema = z.object({
   SERVICE_AREA_NAME: z.string().default("Île-de-France"),
   /** Climb index built by tools/climbs; relative paths start from where the API runs. */
   CLIMBS_FILE: z.string().default("../../data/climbs/ile-de-france.json"),
+  /** Cycling places and landmarks, built by tools/places. */
+  PLACES_FILE: z.string().default("../../data/places/ile-de-france.json"),
 });
 
 export type Config = z.infer<typeof EnvSchema>;

@@ -62,6 +62,16 @@ services:
       - ./data/climbs:/out
       - climbs-cache:/tools/cache
 
+  # Rebuilds data/places from OpenStreetMap and tools/places/cycling.json: docker compose run --rm --build places
+  places:
+    build: tools/places
+    profiles: ["tools"]
+    command: ["--climbs", "/climbs/ile-de-france.json", "--out", "/out/ile-de-france.json"]
+    volumes:
+      - ./data/places:/out
+      - ./data/climbs:/climbs:ro
+      - roads-cache:/tools/cache
+
   # Builds data/roads from OpenStreetMap and IGN elevation: docker compose run --rm roads
   roads:
     build: tools/roads

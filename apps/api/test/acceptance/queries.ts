@@ -133,6 +133,34 @@ export const CASES: AcceptanceCase[] = [
   },
   { query: "boucle de 50 km depuis Saint-Germain-en-Laye par Bougival et Rueil-Malmaison", passes: [P.bougival, P.malmaison] },
 
+  // Places cyclists know by name: rings are ridden round, climbs bottom to top.
+  {
+    query: "create a loop from Eiffel Tower , going to Anneau de Longchamp and back",
+    reads: { start: "Eiffel Tower", via: ["Longchamp"], outAndBack: true },
+    passes: [{ ...at("the west side of the ring", 48.8565, 2.2287), nearKm: 0.1 }, { ...at("the north side of the ring", 48.864, 2.2355), nearKm: 0.1 }],
+  },
+  {
+    query: "loop from Bastille to the Polygone de Vincennes and back",
+    reads: { start: "Bastille", via: ["Polygone de Vincennes"] },
+    passes: [{ ...at("route Dauphine", 48.8265, 2.4408), nearKm: 0.1 }, { ...at("route de Bourbon", 48.8309, 2.4445), nearKm: 0.1 }],
+  },
+  {
+    query: "50 km loop from Paris with the mont Valérien and the côte des Gardes",
+    reads: { via: ["Valérien", "Gardes"], distanceKm: 50 },
+    passes: [{ ...at("the top of the mont Valérien", 48.8728, 2.2136), nearKm: 0.3 }, { ...at("the top of the côte des Gardes", 48.8179, 2.2301), nearKm: 0.1 }],
+  },
+  {
+    query: "boucle de 80 km depuis Versailles par les 17 tournants et la côte de Châteaufort",
+    reads: { via: ["17 tournants", "Châteaufort"], distanceKm: 80 },
+    passes: [{ ...at("the top of the 17 tournants", 48.7094, 2.0016), nearKm: 0.1 }, { ...at("the top of the côte de Châteaufort", 48.737, 2.1073), nearKm: 0.1 }],
+  },
+  {
+    query: "create a loop from Asnières-Sur-Seine, going through Meudon climb and Vallée de Chevreuse, around 100km",
+    reads: { via: ["Meudon", "Chevreuse"], distanceKm: 100 },
+    passes: [{ ...P.meudon, nearKm: 1.5 }, { ...P.chevreuse, nearKm: 3 }],
+  },
+  { query: "aller-retour de Paris au château de Versailles", reads: { outAndBack: true, via: ["château de Versailles"] }, passes: [P.versailles] },
+
   // Direction and places to avoid.
   { query: "build a loop from Asnières, going towards south west", reads: { direction: "SW" }, heads: "SW" },
   {

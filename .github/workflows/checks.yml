@@ -31,3 +31,5 @@ jobs:
           cache-dependency-path: tools/roads/requirements.txt
       - run: pip install -r requirements.txt && python -m unittest
         working-directory: tools/roads
+      - run: python -m unittest
+        working-directory: tools/places

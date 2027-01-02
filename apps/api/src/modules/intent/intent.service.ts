@@ -2,7 +2,7 @@ import type { ParseResponse, Pin, PlaceRef, RouteIntent } from "@find-my-path/sh
 import { RouteIntentSchema } from "@find-my-path/shared";
 import { DomainError } from "../../lib/errors";
 import type { IntentLlmAdapter } from "./intent.adapter";
-import { parseWithRules } from "./intent.rules";
+import { parseWithRules, type PlaceFinder } from "./intent.rules";
 import type { LlmIntent } from "./intent.schema";
 
 const DEFAULT_BIKE = "road";
@@ -18,13 +18,13 @@ function toPlace(text: string, pins: Pin[]): PlaceRef {
   return { type: "pin", label };
 }
 
-export function createIntentService({ llm }: { llm: IntentLlmAdapter | null }) {
+export function createIntentService({ llm, placeIn }: { llm: IntentLlmAdapter | null; placeIn?: PlaceFinder }) {
   /**
    * Common requests are read instantly by rules. The language model only gets the ones with words the rules
    * didn't understand, and if it can't answer in time, the rules' reading is used with a note.
    */
   async function read(query: string, pins: Pin[], signal?: AbortSignal): Promise<LlmIntent> {
-    const quick = parseWithRules(query, pins);
+    const quick = parseWithRules(query, pins, placeIn);
     if (quick?.complete || (quick && !llm)) return quick.intent;
     if (!llm) {
       throw new DomainError("intent_unclear", "Where should the ride start? Try “60 km loop from Versailles”, or fill in the route settings.");

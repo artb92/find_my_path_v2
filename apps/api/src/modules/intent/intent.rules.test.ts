@@ -26,6 +26,10 @@ describe("rules parser", () => {
     ["40 miles loop from Versailles", { start: "Versailles", distanceKm: 64 }],
     ["je pars de Sèvres et je veux rouler 1h30", { start: "Sèvres", loop: true, distanceKm: 38 }],
     ["sortie d'une heure et demie en gravel depuis Poissy", { start: "Poissy", bike: "gravel", distanceKm: 27 }],
+    ["create a loop from Eiffel Tower , going to Anneau de Longchamp and back", { start: "Eiffel Tower", loop: true, end: null, outAndBack: true, via: [{ place: "Anneau de Longchamp", kind: "point" }] }],
+    ["loop from Paris to Saclay and Chevreuse, 90 km", { start: "Paris", end: null, distanceKm: 90, via: [{ place: "Saclay", kind: "point" }, { place: "Chevreuse", kind: "point" }] }],
+    ["aller-retour de Paris au château de Versailles", { start: "Paris", end: "château de Versailles", outAndBack: true }],
+    ["I'm going to ride 60 km from Paris", { start: "Paris", end: null, distanceKm: 60 }],
     ["Something quiet around Saint-Germain-en-Laye for a sunday morning, maybe 2 hours", { start: "Saint-Germain-en-Laye", distanceKm: 50 }],
   ])("reads %s", (query, expected) => {
     const result = parseWithRules(query, pins);
@@ -85,5 +89,18 @@ describe("rules parser", () => {
   it("gives up without a start, or without anything route-like", () => {
     expect(parseWithRules("80 km with 500 m of climbing", pins)).toBeNull();
     expect(parseWithRules("hello there", pins)).toBeNull();
+  });
+
+  it("finds known places whatever the words around them", () => {
+    const placeIn = (text: string) => /mont Valérien|côte des Gardes/.exec(text)?.[0] ?? null;
+    const result = parseWithRules("50 km loop from Boulogne climbing the mont Valérien, with the côte des Gardes", [], placeIn);
+    expect(result?.complete).toBe(true);
+    expect(result?.intent).toMatchObject({
+      start: "Boulogne",
+      via: [
+        { place: "mont Valérien", kind: "point" },
+        { place: "côte des Gardes", kind: "point" },
+      ],
+    });
   });
 });

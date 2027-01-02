@@ -11,6 +11,9 @@ export interface RulesResult {
   complete: boolean;
 }
 
+/** The first known place named in a text, as written there. */
+export type PlaceFinder = (text: string) => string | null;
+
 type Role = "start" | "end" | "via";
 
 // Word characters, accents included (`\b` doesn't know that "à" is a letter), plus the hyphen and
@@ -21,7 +24,7 @@ const strip = (text: string, re: RegExp, by = " ") => text.replace(new RegExp(re
 
 const MARKERS: [Role, string[]][] = [
   ["start", ["from", "starting from", "je pars de", "pars de", "partir de", "partant d'", "starting at", "start at", "start from", "leaving from", "depuis", "au départ de", "au depart de", "départ de", "depart de", "départ", "partant de", "en partant de", "around", "near", "autour de", "près de", "pres de"]],
-  ["end", ["to", "ending at", "finishing at", "finish at", "arriving at", "jusqu'à", "jusqu'a", "arrivée à", "arrivee a", "à", "vers"]],
+  ["end", ["to", "going to", "go to", "heading to", "riding to", "aller à", "aller au", "aller jusqu'à", "aller jusqu'au", "allant à", "allant au", "jusqu'au", "ending at", "finishing at", "finish at", "arriving at", "jusqu'à", "jusqu'a", "arrivée à", "arrivee a", "à", "vers"]],
   ["via", ["via", "through", "thru", "passing through", "passing by", "going through", "going via", "by way of", "across", "par", "en passant par", "passant par", "à travers", "a travers", "dans"]],
 ];
 const markerRe = word(
@@ -34,13 +37,15 @@ const roleOf = (phrase: string) => MARKERS.find(([, phrases]) => phrases.include
 
 /** Where a place name stops and the rest of the sentence begins. */
 const CLAUSE_BREAK = word(
-  "with|avec|avoiding|avoid|without|sans|en évitant|en evitant|éviter|eviter|please|stp|s'il te plaît|s'il vous plaît|if possible|si possible|for|pour|using",
+  "with|avec|climbing|including|visiting|incluant|avoiding|avoid|without|sans|en évitant|en evitant|éviter|eviter|please|stp|s'il te plaît|s'il vous plaît|if possible|si possible|for|pour|using",
 );
 const LIST_SPLIT = new RegExp(`\\s*,\\s*|\\s+(?:and|et|then|puis|&)\\s+`, "iu");
 const AREA_WORDS = word(
   "forêt|foret|forest|bois|woods?|vallée|vallee|valley|parc|park|région|region|massif|plateau|coteaux|area|zone|countryside|campagne|pays|plaine",
 );
 
+/** "Au" followed by one of these starts a destination. */
+const TO_LANDMARK = new RegExp(`(?<![${W}])aux?(?=\\s+(?:${AREA_WORDS.source}|château|chateau|mont|lac|polygone|vélodrome|velodrome|stade|fort|moulin|domaine))`, "iu");
 const LOOP = word("loop|boucle|round trip|roundtrip|circuit|circular ride");
 const OUT_AND_BACK = word("out and back|out-and-back|there and back|and back|aller-retour|aller retour|et retour");
 const BIKES: [LlmIntent["bike"], RegExp][] = [
@@ -48,7 +53,7 @@ const BIKES: [LlmIntent["bike"], RegExp][] = [
   ["trekking", word("vtc|hybrid|hybride|trekking|city bike|vélo de ville|velo de ville")],
   ["road", word("road bike|vélo de route|velo de route|on the road|sur route")],
 ];
-const PREAMBLE = word("(?:i'd|i would|i|we'd|we) (?:like|want|love|need)(?: to)?|want to|going to|have to|je (?:veux|voudrais|cherche|souhaite)|on (?:veut|voudrait)");
+const PREAMBLE = word("(?:i'd|i would|i|we'd|we) (?:like|want|love|need)(?: to)?|want to|going to(?= (?:ride|cycle|bike|do|go|make|take))|have to|je (?:veux|voudrais|cherche|souhaite)|on (?:veut|voudrait)");
 const BIKE_WORDS = word("à vélo|a velo|en vélo|en velo|by bike|à bicyclette");
 
 const KM = new RegExp(`(\\d+(?:[.,]\\d+)?)\\s*(?:km|kms|k|bornes?|kilom[eè]tres?|kilometers?)(?![${W}])`, "iu");
@@ -94,6 +99,9 @@ const LAPS = word(
 );
 const CLIMB_WORDS = "climbs?|hills?|côtes?|cotes?|bosses?|montées?|montees?|ascents?";
 const AROUND_PLACE = new RegExp(`^\\s*(?:(?:${CLIMB_WORDS})\\s+(?:of|in|at|around|de|du|des|d'|à|a)\\s+(?:the\\s+)?)?|\\s+(?:${CLIMB_WORDS})\\s*$`, "giu");
+/** "climbing the …", "… climb" around a place we know only say to ride there. */
+const TOWARDS_KNOWN = new RegExp(`(?<![${W}])(?:with|avec|over|up|climbing|climb|including|include|visiting|visit|see|past|monter|grimper|gravir|passer|incluant|voir)(?:\\s+[${W}]{1,3})?\\s*$`, "iu");
+const CLIMB_AFTER = new RegExp(`^\\s*(?:${CLIMB_WORDS})(?![${W}])`, "iu");
 /** The planner rides climbs again whenever that's what the climbing asked needs, so saying it needs nothing more. */
 const REPEAT_CLIMBS = word(
   `(?:by )?(?:repeating|repeat|redoing|riding again|doing again)(?: the| some| a few)? (?:${CLIMB_WORDS})|en (?:répétant|repetant|refaisant) (?:les|des) (?:${CLIMB_WORDS})`,
@@ -130,7 +138,7 @@ const FILLER = new Set(
     // When and how it feels: quiet roads are always preferred, so these need nothing more.
     "something quelque chose maybe perhaps peut-être plutôt rather quite assez pretty quiet calm calme tranquille chill cool relaxed " +
     "morning afternoon evening today tomorrow weekend sunday saturday matin après-midi soir aujourd'hui demain week-end dimanche samedi " +
-    "rouler pars en for pour"
+    "rouler pars en for pour i'm i'll we're we'll j'aimerais"
   ).split(" "),
 );
 
@@ -177,7 +185,7 @@ function takeFirst(text: string, patterns: RegExp[]): [number | null, string] {
   return [null, text];
 }
 
-export function parseWithRules(query: string, pins: Pin[]): RulesResult | null {
+export function parseWithRules(query: string, pins: Pin[], placeIn: PlaceFinder = () => null): RulesResult | null {
   // "Paris - Versailles", "Paris → Versailles".
   let text = ` ${query.replace(/[’`]/g, "'").replace(/\s+/g, " ")} `.replace(/\s(?:-+|–|—|->|=>|→|>)\s/gu, " to ");
   const leftovers: string[] = [];
@@ -238,6 +246,9 @@ export function parseWithRules(query: string, pins: Pin[]): RulesResult | null {
   // French "de Paris à Versailles": a leading "de" is a start marker.
   text = text.replace(new RegExp(`^\\s*(?:(?:un |une |l')?(?:itinéraire|itineraire|trajet|parcours|route|aller)\\s+)?de\\s+`, "iu"), " depuis ");
 
+  // "Au château de …" goes there; "au calme" doesn't.
+  text = strip(text, TO_LANDMARK, "à");
+
   const hits = [...text.matchAll(markerRe)];
   const segments: { role: Role; value: string }[] = hits.map((m, i) => ({
     role: roleOf(m[0]),
@@ -262,12 +273,21 @@ export function parseWithRules(query: string, pins: Pin[]): RulesResult | null {
       continue;
     }
     const [first, ...others] = placeText.split(LIST_SPLIT);
-    leftovers.push(...others);
     const place = toPlace(first!, pins);
-    if (!place) continue;
+    if (!place) {
+      leftovers.push(...others);
+      continue;
+    }
     if (role === "start" && !start) start = place;
+    // "Loop from Paris, going to Versailles": a loop has no other end, so that's a place to pass.
+    else if (role === "end" && loopWord) {
+      for (const p of [place, ...others.splice(0).map((o) => toPlace(o, pins))]) {
+        if (p && p !== start) via.push({ place: p, kind: AREA_WORDS.test(p) ? "area" : "point" });
+      }
+    }
     else if (role === "end" && !end) end = place;
     else return null;
+    leftovers.push(...others);
   }
 
   // "Paris to Versailles", "Tour Eiffel 80 km": the place before any marker is the start.
@@ -284,6 +304,16 @@ export function parseWithRules(query: string, pins: Pin[]): RulesResult | null {
   leftovers.push(...chunks.filter((_, i) => i !== startChunk));
 
   if (!start) return null;
+  // "…, with the mont Valérien": a place we know is a place to pass, whatever the words around it.
+  for (const [i, leftover] of leftovers.entries()) {
+    let rest = leftover;
+    for (let place = placeIn(rest); place; place = placeIn(rest)) {
+      via.push({ place, kind: AREA_WORDS.test(place) ? "area" : "point" });
+      const at = rest.indexOf(place);
+      rest = `${rest.slice(0, at).replace(TOWARDS_KNOWN, "")} ${rest.slice(at + place.length).replace(CLIMB_AFTER, "")}`;
+    }
+    leftovers[i] = rest;
+  }
   via.push(...climbAreas);
   const places = [start, end, ...via.map((v) => v.place), ...avoid].filter((p): p is string => p !== null);
   if (places.some((p) => p.split(/\s+/).length > 8)) return null;

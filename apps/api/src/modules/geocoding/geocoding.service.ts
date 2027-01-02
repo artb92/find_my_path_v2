@@ -1,17 +1,23 @@
+import type { LatLon } from "@find-my-path/shared";
 import { createCache } from "../../lib/cache";
 import { DomainError } from "../../lib/errors";
 import type { GeocoderAdapter } from "./geocoding.adapter";
+import type { PlaceIndex } from "./geocoding.places";
 import type { Bbox, GeocodedPlace } from "./geocoding.schema";
 
 interface Deps {
   ban: GeocoderAdapter;
   photon: GeocoderAdapter;
+  /** Cycling places, climbs and landmarks the online services miss or mix up with streets. */
+  places?: PlaceIndex;
   serviceArea: { bbox: Bbox; name: string };
 }
 
 export interface ResolveOptions {
   /** Named areas (forests, valleys) are better served by OSM than the address base. */
   preferArea?: boolean;
+  /** Where the ride is, to choose between places with the same name. */
+  near?: LatLon;
   signal?: AbortSignal;
 }
 
@@ -22,10 +28,10 @@ export function isInBbox({ lat, lon }: { lat: number; lon: number }, [minLon, mi
   return lon >= minLon && lon <= maxLon && lat >= minLat && lat <= maxLat;
 }
 
-export function createGeocodingService({ ban, photon, serviceArea }: Deps) {
+export function createGeocodingService({ ban, photon, places, serviceArea }: Deps) {
   const cached = createCache<GeocodedPlace>(500);
 
-  async function lookup(text: string, preferArea: boolean, signal?: AbortSignal): Promise<GeocodedPlace> {
+  async function lookup(text: string, preferArea: boolean, near?: LatLon, signal?: AbortSignal): Promise<GeocodedPlace> {
     const photonPending = photon.search(text, { bbox: serviceArea.bbox, signal });
     photonPending.catch(() => {});
     const [banRes] = await Promise.allSettled([ban.search(text, { bbox: serviceArea.bbox, signal })]);
@@ -38,6 +44,10 @@ export function createGeocodingService({ ban, photon, serviceArea }: Deps) {
     }
     const goodBan = banHit && banHit.score >= BAN_MIN_SCORE ? banHit : undefined;
     // The public Photon server often takes seconds: don't wait for it when the address base is sure.
+    if (goodBan?.kind === "town" && !preferArea) return goodBan;
+    // "Roland Garros" is the stadium before it's an avenue.
+    const landmark = places?.findLoosely(text, near);
+    if (landmark) return landmark;
     if (goodBan && !preferArea) return goodBan;
 
     const [photonRes] = await Promise.allSettled([photonPending]);
@@ -55,9 +65,11 @@ export function createGeocodingService({ ban, photon, serviceArea }: Deps) {
   }
 
   return {
-    resolve(text: string, { preferArea = false, signal }: ResolveOptions = {}): Promise<GeocodedPlace> {
+    resolve(text: string, { preferArea = false, near, signal }: ResolveOptions = {}): Promise<GeocodedPlace> {
+      const known = places?.find(text, near);
+      if (known) return Promise.resolve(known);
       const key = `${preferArea ? "area" : "any"}:${text.trim().toLowerCase()}`;
-      return cached(key, () => lookup(text.trim(), preferArea, signal));
+      return cached(key, () => lookup(text.trim(), preferArea, near, signal));
     },
 
     assertInServiceArea(point: { lat: number; lon: number }, name: string) {
