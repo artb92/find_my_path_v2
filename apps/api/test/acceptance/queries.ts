@@ -25,6 +25,8 @@ export interface AcceptanceCase {
   };
   /** Places the route must pass within `nearKm` of (default 1.5 km; areas need more). */
   passes?: (Place & { nearKm?: number })[];
+  /** A spot on a ring or at the top of a climb, and how many separate times the route must come by it. */
+  rides?: Place & { times: number };
   /** Places the route must stay at least 1 km away from. */
   avoids?: Place[];
   /** Loops only: the compass side the farthest point must be on, within 60°. */
@@ -56,6 +58,9 @@ const P = {
   vincennes: at("Château de Vincennes", 48.8428, 2.4357),
   bougival: at("Bougival", 48.8627, 2.1411),
   malmaison: at("Rueil-Malmaison", 48.8778, 2.1802),
+  longchampNorth: at("the north of the Longchamp ring", 48.864, 2.2355),
+  montValerienTop: at("the top of mont Valérien", 48.87094, 2.21395),
+  gardesTop: at("the top of the côte des Gardes", 48.81791, 2.23013),
   meudon: at("Meudon", 48.8125, 2.2375),
 };
 
@@ -132,6 +137,54 @@ export const CASES: AcceptanceCase[] = [
     passes: [{ ...P.chevreuse, nearKm: 6 }],
   },
   { query: "boucle de 50 km depuis Saint-Germain-en-Laye par Bougival et Rueil-Malmaison", passes: [P.bougival, P.malmaison] },
+
+  // Places cyclists know by name: rings are ridden round, climbs bottom to top.
+  {
+    query: "create a loop from Eiffel Tower , going to Anneau de Longchamp for 3 laps and back",
+    reads: { start: "Eiffel Tower", via: ["Longchamp"], outAndBack: true },
+    rides: { ...P.longchampNorth, times: 3 },
+  },
+  {
+    query: "do a route from Paris that goes 5 times through climb mont Valérien",
+    reads: { start: "Paris", via: ["mont Valérien"] },
+    rides: { ...P.montValerienTop, times: 5 },
+  },
+  {
+    query: "do a route that goes 4 times through climb Côte des Gardes",
+    reads: { start: "Côte des Gardes", via: ["Côte des Gardes"] },
+    rides: { ...P.gardesTop, times: 4 },
+  },
+  {
+    query: "boucle de 60 km depuis Versailles avec 900 m de D+, monter 4 fois la côte des Gardes",
+    reads: { start: "Versailles", via: ["côte des Gardes"], distanceKm: 60, elevationGainM: 900 },
+    rides: { ...P.gardesTop, times: 4 },
+  },
+  {
+    query: "create a loop from Eiffel Tower , going to Anneau de Longchamp and back",
+    reads: { start: "Eiffel Tower", via: ["Longchamp"], outAndBack: true },
+    passes: [{ ...at("the west side of the ring", 48.8565, 2.2287), nearKm: 0.1 }, { ...at("the north side of the ring", 48.864, 2.2355), nearKm: 0.1 }],
+  },
+  {
+    query: "loop from Bastille to the Polygone de Vincennes and back",
+    reads: { start: "Bastille", via: ["Polygone de Vincennes"] },
+    passes: [{ ...at("route Dauphine", 48.8265, 2.4408), nearKm: 0.1 }, { ...at("route de Bourbon", 48.8309, 2.4445), nearKm: 0.1 }],
+  },
+  {
+    query: "50 km loop from Paris with the mont Valérien and the côte des Gardes",
+    reads: { via: ["Valérien", "Gardes"], distanceKm: 50 },
+    passes: [{ ...at("the top of the mont Valérien", 48.8728, 2.2136), nearKm: 0.3 }, { ...at("the top of the côte des Gardes", 48.8179, 2.2301), nearKm: 0.1 }],
+  },
+  {
+    query: "boucle de 80 km depuis Versailles par les 17 tournants et la côte de Châteaufort",
+    reads: { via: ["17 tournants", "Châteaufort"], distanceKm: 80 },
+    passes: [{ ...at("the top of the 17 tournants", 48.7094, 2.0016), nearKm: 0.1 }, { ...at("the top of the côte de Châteaufort", 48.737, 2.1073), nearKm: 0.1 }],
+  },
+  {
+    query: "create a loop from Asnières-Sur-Seine, going through Meudon climb and Vallée de Chevreuse, around 100km",
+    reads: { via: ["Meudon", "Chevreuse"], distanceKm: 100 },
+    passes: [{ ...P.meudon, nearKm: 1.5 }, { ...P.chevreuse, nearKm: 3 }],
+  },
+  { query: "aller-retour de Paris au château de Versailles", reads: { outAndBack: true, via: ["château de Versailles"] }, passes: [P.versailles] },
 
   // Direction and places to avoid.
   { query: "build a loop from Asnières, going towards south west", reads: { direction: "SW" }, heads: "SW" },

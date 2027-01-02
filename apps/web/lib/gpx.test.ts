@@ -16,6 +16,7 @@ const route: Route = {
   isLoop: true,
   notes: [],
   quality: { busy: 0, unpaved: 0, repeated: 0 },
+  credit: "© OpenStreetMap contributors",
   missed: null,
 };
 

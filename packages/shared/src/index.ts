@@ -21,10 +21,14 @@ export type PlaceRef = z.infer<typeof PlaceRefSchema>;
 export const BikeSchema = z.enum(["road", "gravel", "trekking"]);
 export type Bike = z.infer<typeof BikeSchema>;
 
+export const MAX_TIMES = 50;
+
 export const ViaSchema = z.object({
   place: PlaceRefSchema,
   /** A point must be reached exactly; an area only needs to be crossed. */
   kind: z.enum(["point", "area"]),
+  /** Laps of a ring, or times up a climb; once when left out. */
+  times: z.number().int().min(1).max(MAX_TIMES).optional(),
 });
 export type Via = z.infer<typeof ViaSchema>;
 
@@ -101,6 +105,8 @@ export interface Route {
   isLoop: boolean;
   notes: string[];
   quality: RouteQuality;
+  /** Where the roads and elevation come from, to show with the route: their licences ask for it. */
+  credit: string;
   /** What the route doesn't match in the request, when no route could: it's then the closest found. */
   missed: string | null;
 }

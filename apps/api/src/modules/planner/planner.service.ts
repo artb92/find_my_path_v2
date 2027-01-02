@@ -36,9 +36,21 @@ const MAX_REFINEMENTS = 3;
 const SAME_PLACE_M = 300;
 /** Climbs this close to the place the rider named for them count as theirs. */
 const CLIMB_AREA_M = 4000;
+/** A street or a pin this close to a known climb's foot means that climb. */
+const CLIMB_HERE_M = 800;
 
 interface Resolved extends LatLon {
   name: string;
+  /** What to ride there, in order: a climb from bottom to top, a ring all the way round. */
+  path?: LatLon[];
+}
+
+interface Laps {
+  /** The ride once more, back to where it begins: added to the route for each time after the first. */
+  once: TrackPoint[];
+  extra: number;
+  foot: LatLon;
+  note: string;
 }
 
 interface Targets {
@@ -166,20 +178,20 @@ const entersZone = (track: TrackPoint[], zones: Zone[]) =>
   zones.some((z) => track.some(([lon, lat]) => haversineM({ lat, lon }, z) < 0.8 * z.radiusM));
 
 export function createPlannerService({ geocoding, routing, budgetMs = PLAN_BUDGET_MS, cutoffMs = PLAN_CUTOFF_MS, climbs }: Deps) {
-  async function resolvePlace(ref: PlaceRef, pins: Pin[], preferArea: boolean, signal?: AbortSignal): Promise<Resolved> {
+  async function resolvePlace(ref: PlaceRef, pins: Pin[], preferArea: boolean, signal?: AbortSignal, near?: LatLon): Promise<Resolved> {
     if (ref.type === "pin") {
       const pin = pins.find((p) => p.label === ref.label);
       if (!pin) throw new DomainError("bad_request", `Pin ${ref.label} isn't on the map.`);
       geocoding.assertInServiceArea(pin, `Pin ${pin.label}`);
       return { lat: pin.lat, lon: pin.lon, name: `Pin ${pin.label}` };
     }
-    const place = await geocoding.resolve(ref.text, { preferArea, signal });
-    return { lat: place.lat, lon: place.lon, name: place.name };
+    const place = await geocoding.resolve(ref.text, { preferArea, near, signal });
+    return { lat: place.lat, lon: place.lon, name: place.name, path: place.path };
   }
 
-  async function resolveZone(ref: PlaceRef, pins: Pin[], signal?: AbortSignal): Promise<Zone> {
+  async function resolveZone(ref: PlaceRef, pins: Pin[], near: LatLon, signal?: AbortSignal): Promise<Zone> {
     if (ref.type === "pin") return { ...(await resolvePlace(ref, pins, false, signal)), radiusM: 300 };
-    const place = await geocoding.resolve(ref.text, { preferArea: true, signal });
+    const place = await geocoding.resolve(ref.text, { preferArea: true, near, signal });
     return { lat: place.lat, lon: place.lon, name: place.name, radiusM: zoneRadiusM(place) };
   }
 
@@ -194,34 +206,51 @@ export function createPlannerService({ geocoding, routing, budgetMs = PLAN_BUDGE
       const cutoffTimer = setTimeout(() => found > 0 && cutoff.abort(), cutoffMs);
       const routeSignal = signal ? AbortSignal.any([signal, cutoff.signal]) : cutoff.signal;
       try {
-        const [[start, end, ...vias], zones] = await Promise.all([
-          Promise.all([
-            resolvePlace(intent.start, pins, false, signal),
-            intent.end ? resolvePlace(intent.end, pins, false, signal) : null,
-            ...intent.via.map((v) => resolvePlace(v.place, pins, v.kind === "area", signal)),
-          ]),
-          Promise.all(intent.avoid.map((ref) => resolveZone(ref, pins, signal))),
+        const startPlace = await resolvePlace(intent.start, pins, false, signal);
+        const [end, resolved, zones] = await Promise.all([
+          intent.end ? resolvePlace(intent.end, pins, false, signal, startPlace) : null,
+          Promise.all(intent.via.map((v) => resolvePlace(v.place, pins, v.kind === "area", signal, startPlace))),
+          Promise.all(intent.avoid.map((ref) => resolveZone(ref, pins, startPlace, signal))),
         ]);
-        const via = vias as Resolved[];
-        for (const anchor of [start!, ...(end ? [end] : []), ...via]) {
+        const paved = intent.bike === "road";
+        const timesOf = (i: number) => intent.via[i]!.times ?? 1;
+        const notes: string[] = [];
+        // Asked to ride somewhere several times that isn't a known ring or climb: the best climb there.
+        const via = resolved.map((v, i): Resolved => {
+          if (v.path || timesOf(i) === 1) return v;
+          const around = climbs?.near(v, CLIMB_HERE_M, { paved }) ?? [];
+          const [climb] = (around.length ? around : (climbs?.near(v, CLIMB_AREA_M, { paved }) ?? [])).sort((a, b) => b.gainM - a.gainM);
+          if (!climb) {
+            notes.push(`We don't know a lap or a climb at ${v.name}, so the ride passes it once instead of ${timesOf(i)} times.`);
+            return v;
+          }
+          return { ...v, name: climb.name ? `${climb.name} (${v.name})` : v.name, path: climb.path.map(([lon, lat]) => ({ lat, lon })) };
+        });
+        // A ride from the ring or climb itself starts where that begins.
+        const startsAt = via.find((v) => v.path && haversineM(resolved[via.indexOf(v)]!, startPlace) < 1);
+        const start = startsAt ? { ...startPlace, ...startsAt.path![0]! } : startPlace;
+        for (const anchor of [start, ...(end ? [end] : []), ...via]) {
           const zone = zones.find((z) => haversineM(anchor, z) < z.radiusM);
           if (zone) throw new DomainError("bad_request", `${anchor.name} is inside ${zone.name}, which you asked to avoid.`);
         }
-        const isLoop = !end || haversineM(start!, end) < SAME_PLACE_M;
-        const finish = isLoop ? start! : end;
-        const notes: string[] = [];
+        const isLoop = !end || haversineM(start, end) < SAME_PLACE_M;
+        const finish = isLoop ? start : end;
 
         let distanceKm = intent.distanceKm;
         if (distanceKm === null && isLoop && via.length === 0) {
           distanceKm = DEFAULT_LOOP_KM;
           notes.push(`No distance given, so this loop aims for ${DEFAULT_LOOP_KM} km.`);
         }
-        const targets: Targets = {
+        const asked: Targets = {
           distanceM: distanceKm === null ? null : distanceKm * 1000,
           elevationM: intent.elevationGainM,
         };
-        const anchors = [start!, ...via, finish];
-        const keep = via.filter((_, i) => intent.via[i]!.kind === "point");
+        const through = via.flatMap((v) => v.path ?? [point(v)]);
+        const anchors = [start, ...through, finish];
+        // Climbs and rings are ridden as they are: only the legs between places may bend.
+        const fixed = new Set<number>();
+        for (const v of via.filter((v) => v.path)) v.path!.slice(1).forEach((p) => fixed.add(anchors.indexOf(p)));
+        const keep = via.flatMap((v, i) => v.path ?? (intent.via[i]!.kind === "point" ? [v] : []));
         const penaliseOverlap = !intent.outAndBack;
         const headingDeg = isLoop && intent.direction ? COMPASS_DEG[intent.direction] : null;
 
@@ -232,7 +261,7 @@ export function createPlannerService({ geocoding, routing, budgetMs = PLAN_BUDGE
         const route = (points: LatLon[]): Promise<LapPart> =>
           limit(() => {
             routingCalls++;
-            return routing.route(points, intent.bike, { avoid: zones, signal: routeSignal });
+            return routing.route(withoutRepeats(points), intent.bike, { avoid: zones, signal: routeSignal });
           }).then((routed) => {
             routed.track.forEach((p, i) => roadTo.set(p, routed.roads[i]!));
             return routed;
@@ -244,6 +273,26 @@ export function createPlannerService({ geocoding, routing, budgetMs = PLAN_BUDGE
           if (!lapRoutes.has(key)) lapRoutes.set(key, route(lap));
           return lapRoutes.get(key)!;
         }
+
+        // Laps the rider counted are ridden on top of a route that goes there once, so what's left of
+        // the distance and climbing is for the rest of the ride.
+        const counted = await Promise.all(
+          via.map(async (v, i): Promise<Laps | null> => {
+            if (!v.path || timesOf(i) === 1) return null;
+            const foot = v.path[0]!;
+            const { track } = await routeLap([...v.path, foot]);
+            const km = (trackLengthM(track) / 1000).toFixed(1);
+            const note = isRing(v.path) ? `${v.name}: ${timesOf(i)} laps of ${km} km.` : `${v.name}: climbed ${timesOf(i)} times, ${km} km up and back down.`;
+            return { once: track, extra: timesOf(i) - 1, foot, note };
+          }),
+        );
+        const extraLaps = counted.filter((l): l is Laps => l !== null);
+        notes.push(...extraLaps.map((l) => l.note));
+        const extraOf = (measure: (track: TrackPoint[]) => number) => extraLaps.reduce((sum, l) => sum + l.extra * measure(l.once), 0);
+        const targets: Targets = {
+          distanceM: asked.distanceM && Math.max(asked.distanceM - extraOf(trackLengthM), 1000),
+          elevationM: asked.elevationM === null ? null : Math.max(asked.elevationM - extraOf((t) => elevationStats(t).ascentM), 0),
+        };
 
         /** The ride to the hill, the laps, and the last lap and ride home, joined into one track. */
         function joinLaps(laps: number, { there, once, home }: LapParts): LapPart {
@@ -297,7 +346,7 @@ export function createPlannerService({ geocoding, routing, budgetMs = PLAN_BUDGE
             overlap: penaliseOverlap ? overlapRatio(track, { ignore: shape.repeatsIn }) : 0,
             roadFactor: lengthM / straightM,
             lightsPerKm: routed.trafficLights / Math.max(lengthM / 1000, 1),
-            offCourseDeg: headingDeg === null ? 0 : angleDiffDeg(bearingDeg(start!, farthestFrom(start!, track)), headingDeg),
+            offCourseDeg: headingDeg === null ? 0 : angleDiffDeg(bearingDeg(start, farthestFrom(start, track)), headingDeg),
             lapParts,
           };
         }
@@ -343,12 +392,11 @@ export function createPlannerService({ geocoding, routing, budgetMs = PLAN_BUDGE
         }
 
         const wantsClimbs = climbs && isLoop && targets.distanceM && targets.elevationM;
-        const paved = intent.bike === "road";
         const climbShapes = wantsClimbs
           ? climbLoops({
-              start: start!,
-              through: via,
-              climbs: climbs.near(start!, 0.4 * targets.distanceM!, { paved }),
+              start: start,
+              through,
+              climbs: climbs.near(start, 0.4 * targets.distanceM!, { paved }),
               distanceM: targets.distanceM!,
               elevationM: targets.elevationM!,
               headingDeg,
@@ -357,11 +405,11 @@ export function createPlannerService({ geocoding, routing, budgetMs = PLAN_BUDGE
         // More climbing than the climbs around give once each: laps of the best hill, around the
         // place the rider named if they did.
         const lapShapes =
-          wantsClimbs && via.length <= 1
+          wantsClimbs && via.length <= 1 && !extraLaps.length && !(via[0]?.path && isRing(via[0].path))
             ? climbLaps({
-                start: start!,
+                start: start,
                 through: intent.via[0]?.kind === "point" ? via[0] : undefined,
-                climbs: via.length ? climbs.near(via[0]!, CLIMB_AREA_M, { paved }) : climbs.near(start!, 0.4 * targets.distanceM!, { paved }),
+                climbs: via.length ? climbs.near(via[0]!, CLIMB_AREA_M, { paved }) : climbs.near(start, 0.4 * targets.distanceM!, { paved }),
                 distanceM: targets.distanceM!,
                 elevationM: targets.elevationM!,
                 headingDeg,
@@ -372,10 +420,11 @@ export function createPlannerService({ geocoding, routing, budgetMs = PLAN_BUDGE
           ? climbShapes.filter((shape) => shape.climbs.reduce((sum, c) => sum + c.gainM, 0) >= 0.35 * targets.elevationM!)
           : climbShapes;
         const starts = buildStarts({
-          start: start!,
+          start: start,
           anchors,
           isLoop,
-          via,
+          via: through,
+          fixed,
           targets,
           outAndBack: intent.outAndBack,
           direction: intent.direction,
@@ -419,23 +468,26 @@ export function createPlannerService({ geocoding, routing, budgetMs = PLAN_BUDGE
           notes.push("Some roads are ridden twice: there aren't many ways around here.");
         }
 
+        const track = extraLaps.reduce(addLaps, best.track);
+        const ridden = { ...best, track, lengthM: trackLengthM(track), ...elevationStats(track) };
         const waypoints: RouteWaypoint[] = [
-          { ...point(start!), name: start!.name, role: "start" },
+          { ...point(start), name: start.name, role: "start" },
           ...via.map((v) => ({ ...point(v), name: v.name, role: "via" as const })),
           ...(isLoop ? [] : [{ ...point(finish), name: finish.name, role: "end" as const }]),
         ];
         return {
-          track: best.track,
-          distanceM: Math.round(best.lengthM),
-          ascentM: best.ascentM,
-          descentM: best.descentM,
+          track,
+          distanceM: Math.round(ridden.lengthM),
+          ascentM: ridden.ascentM,
+          descentM: ridden.descentM,
           waypoints,
           targets: { distanceKm, elevationGainM: intent.elevationGainM },
           bike: intent.bike,
           isLoop,
           notes,
-          quality: rideQuality(best.track, roadTo),
-          missed: matching.length ? null : missedTargets(best, targets),
+          quality: { ...rideQuality(track, roadTo), repeated: overlapRatio(best.track) },
+          credit: routing.credit,
+          missed: withinTolerance(ridden, asked) ? null : missedTargets(ridden, asked, extraLaps.length > 0),
         };
       } finally {
         clearTimeout(cutoffTimer);
@@ -444,11 +496,26 @@ export function createPlannerService({ geocoding, routing, budgetMs = PLAN_BUDGE
   };
 }
 
-function rideQuality(track: TrackPoint[], roadTo: WeakMap<TrackPoint, Road>): RouteQuality {
+function rideQuality(track: TrackPoint[], roadTo: WeakMap<TrackPoint, Road>): Omit<RouteQuality, "repeated"> {
   const totalM = Math.max(trackLengthM(track), 1);
   const share = (kind: keyof Road) =>
     track.reduce((sum, p, i) => (i > 0 && roadTo.get(p)?.[kind] ? sum + trackLengthM([track[i - 1]!, p]) : sum), 0) / totalM;
-  return { busy: share("busy"), unpaved: share("unpaved"), repeated: overlapRatio(track) };
+  return { busy: share("busy"), unpaved: share("unpaved") };
+}
+
+const isRing = (path: LatLon[]) => haversineM(path[0]!, path.at(-1)!) < 50;
+
+/** A place named twice in a row is one stop: routers needn't be asked to go nowhere. */
+const withoutRepeats = (points: LatLon[]) => {
+  const out = points.filter((p, i) => i === 0 || haversineM(points[i - 1]!, p) > 1);
+  return out.length > 1 ? out : points;
+};
+
+/** Rides the laps where the track first comes by the place they begin at. */
+function addLaps(track: TrackPoint[], { once, extra, foot }: Laps): TrackPoint[] {
+  const distances = track.map(([lon, lat]) => haversineM(foot, { lat, lon }));
+  const at = distances.indexOf(Math.min(...distances));
+  return [...track.slice(0, at + 1), ...Array.from({ length: extra }, () => once.slice(1)).flat(), ...track.slice(at + 1)];
 }
 
 const point = ({ lat, lon }: LatLon): LatLon => ({ lat, lon });
@@ -470,6 +537,8 @@ interface StartOptions {
   anchors: LatLon[];
   isLoop: boolean;
   via: LatLon[];
+  /** Legs to ride straight, by the index of the anchor they end at. */
+  fixed: Set<number>;
   targets: Targets;
   outAndBack: boolean;
   direction: Compass | null;
@@ -480,7 +549,7 @@ interface StartOptions {
 }
 
 /** The candidate shapes worth trying for this request, with a fixed scale when there's no distance to aim for. */
-function buildStarts({ start, anchors, isLoop, via, targets, outAndBack: backAllowed, direction, detour, climbShapes }: StartOptions) {
+function buildStarts({ start, anchors, isLoop, via, fixed, targets, outAndBack: backAllowed, direction, detour, climbShapes }: StartOptions) {
   const starts: { shape: Shape; scale?: number }[] = [];
   const wantsClimb = targets.elevationM !== null;
 
@@ -497,8 +566,8 @@ function buildStarts({ start, anchors, isLoop, via, targets, outAndBack: backAll
   }
 
   const variants = isLoop
-    ? [{ at: 0.5 }, { at: 0.35 }, { at: 0.65 }].map((v) => bentLegs(anchors, v))
-    : [bentLegs(anchors, { side: 1 }), bentLegs(anchors, { side: -1 })];
+    ? [{ at: 0.5 }, { at: 0.35 }, { at: 0.65 }].map((v) => bentLegs(anchors, { ...v, fixed }))
+    : [bentLegs(anchors, { side: 1, fixed }), bentLegs(anchors, { side: -1, fixed })];
 
   if (targets.distanceM !== null) {
     starts.push(...climbShapes.map((shape) => ({ shape })));
@@ -514,7 +583,7 @@ function buildStarts({ start, anchors, isLoop, via, targets, outAndBack: backAll
   return starts;
 }
 
-function missedTargets(best: Candidate, t: Targets): string {
+function missedTargets(best: Candidate, t: Targets, withLaps: boolean): string {
   const km = (m: number) => `${Math.round(m / 1000)} km`;
   const found = `${km(best.lengthM)} with ${best.ascentM} m of climbing`;
   const asked = [t.distanceM && km(t.distanceM), t.elevationM !== null && `${t.elevationM} m of climbing`]
@@ -522,7 +591,9 @@ function missedTargets(best: Candidate, t: Targets): string {
     .join(" and ");
   const hint =
     t.distanceM && best.lengthM > t.distanceM * (1 + TOLERANCE.distance) && best.scale === best.shape.minScale
-      ? " The places you asked for are too far apart for that distance."
+      ? withLaps
+        ? " Getting there and riding the laps you asked for takes more than that distance."
+        : " The places you asked for are too far apart for that distance."
       : t.elevationM !== null && best.ascentM < t.elevationM
         ? " There isn't enough climbing around here for that distance."
         : "";

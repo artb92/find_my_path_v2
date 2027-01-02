@@ -26,6 +26,10 @@ describe("rules parser", () => {
     ["40 miles loop from Versailles", { start: "Versailles", distanceKm: 64 }],
     ["je pars de Sèvres et je veux rouler 1h30", { start: "Sèvres", loop: true, distanceKm: 38 }],
     ["sortie d'une heure et demie en gravel depuis Poissy", { start: "Poissy", bike: "gravel", distanceKm: 27 }],
+    ["create a loop from Eiffel Tower , going to Anneau de Longchamp and back", { start: "Eiffel Tower", loop: true, end: null, outAndBack: true, via: [{ place: "Anneau de Longchamp", kind: "point" }] }],
+    ["loop from Paris to Saclay and Chevreuse, 90 km", { start: "Paris", end: null, distanceKm: 90, via: [{ place: "Saclay", kind: "point" }, { place: "Chevreuse", kind: "point" }] }],
+    ["aller-retour de Paris au château de Versailles", { start: "Paris", end: "château de Versailles", outAndBack: true }],
+    ["I'm going to ride 60 km from Paris", { start: "Paris", end: null, distanceKm: 60 }],
     ["Something quiet around Saint-Germain-en-Laye for a sunday morning, maybe 2 hours", { start: "Saint-Germain-en-Laye", distanceKm: 50 }],
   ])("reads %s", (query, expected) => {
     const result = parseWithRules(query, pins);
@@ -85,5 +89,59 @@ describe("rules parser", () => {
   it("gives up without a start, or without anything route-like", () => {
     expect(parseWithRules("80 km with 500 m of climbing", pins)).toBeNull();
     expect(parseWithRules("hello there", pins)).toBeNull();
+  });
+
+  it("finds known places whatever the words around them", () => {
+    const placeIn = (text: string) => /mont Valérien|côte des Gardes/.exec(text)?.[0] ?? null;
+    const result = parseWithRules("50 km loop from Boulogne climbing the mont Valérien, with the côte des Gardes", [], placeIn);
+    expect(result?.complete).toBe(true);
+    expect(result?.intent).toMatchObject({
+      start: "Boulogne",
+      via: [
+        { place: "mont Valérien", kind: "point" },
+        { place: "côte des Gardes", kind: "point" },
+      ],
+    });
+  });
+
+  describe("laps and repeated climbs", () => {
+    const known = /anneau de longchamp|longchamp|polygone de vincennes|mont valérien|côte des gardes/i;
+    const placeIn = (text: string) => known.exec(text)?.[0] ?? null;
+
+    it.each([
+      ["create a loop from Eiffel Tower , going to Anneau de Longchamp for 3 laps and back", "Eiffel Tower", "Anneau de Longchamp", 3],
+      ["do a route from Paris that goes 5 times through climb mont Valérien", "Paris", "mont Valérien", 5],
+      ["60 km loop from Paris, climb mont Valérien three times", "Paris", "mont Valérien", 3],
+      ["climb mont Valérien 3 times from Suresnes", "Suresnes", "mont Valérien", 3],
+      ["5 hill repeats on the côte des Gardes from Sèvres, 30 km", "Sèvres", "côte des Gardes", 5],
+      ["Longchamp x5 from Porte Maillot", "Porte Maillot", "Longchamp", 5],
+      ["loop from Paris, Longchamp, 3 laps, 40 km", "Paris", "Longchamp", 3],
+      ["start at Longchamp, 3 laps", "Longchamp", "Longchamp", 3],
+      ["boucle depuis Paris, monter 4 fois la côte des Gardes", "Paris", "côte des Gardes", 4],
+      ["boucle depuis Paris en passant deux fois par la côte des Gardes", "Paris", "côte des Gardes", 2],
+      ["je veux faire le polygone de Vincennes 10 fois depuis Bastille", "Bastille", "polygone de Vincennes", 10],
+      ["monter la côte des Gardes 3 fois au départ de Meudon", "Meudon", "côte des Gardes", 3],
+      ["50 km loop from Sèvres with 3 loops over Chaville climbs", "Sèvres", "Chaville", 3],
+    ])("reads %s", (query, start, place, times) => {
+      const result = parseWithRules(query, [], placeIn);
+      expect(result?.complete).toBe(true);
+      expect(result?.intent).toMatchObject({ start, end: null });
+      expect(result?.intent.via).toEqual([{ place, kind: "point", times }]);
+    });
+
+    it("keeps each count with its own place", () => {
+      const result = parseWithRules("loop from Boulogne, 3 laps of Longchamp and climb côte des Gardes twice", [], placeIn);
+      expect(result?.intent.via).toMatchObject([{ place: "Longchamp", times: 3 }, { place: "côte des Gardes", times: 2 }]);
+    });
+
+    it("starts at the climb when no start is given, and says so", () => {
+      const result = parseWithRules("do a route that goes 4 times through climb côte des Gardes", [], placeIn);
+      expect(result?.intent).toMatchObject({ start: "côte des Gardes", via: [{ place: "côte des Gardes", times: 4 }] });
+      expect(result?.intent.notes[0]).toContain("No start given");
+    });
+
+    it("doesn't pretend to understand laps of nothing", () => {
+      expect(parseWithRules("3 loops of 20 km from Paris", [], placeIn)?.complete).toBe(false);
+    });
   });
 });

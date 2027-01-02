@@ -1,3 +1,4 @@
+import type { LatLon } from "@find-my-path/shared";
 import { z } from "zod";
 
 export type PlaceKind = "address" | "street" | "town" | "area" | "poi";
@@ -11,10 +12,32 @@ export interface GeocodedPlace {
   score: number;
   /** How far the place spreads (a town's outline), when the provider knows. */
   extent?: Bbox;
+  /** How the place is ridden, when that's known: a climb from bottom to top, a ring all the way round. */
+  path?: LatLon[];
 }
 
 /** [minLon, minLat, maxLon, maxLat] */
 export type Bbox = [number, number, number, number];
+
+/** A place from the file tools/places builds; `path` is in riding order, as [lon, lat]. */
+const KnownPlaceSchema = z.object({
+  name: z.string(),
+  aliases: z.array(z.string()).default([]),
+  lon: z.number(),
+  lat: z.number(),
+  kind: z.enum(["area", "poi"]),
+  /** 2: cycling places kept by hand. 1: known to Wikidata. 0: anything else on OpenStreetMap. */
+  rank: z.number().int(),
+  bbox: z.tuple([z.number(), z.number(), z.number(), z.number()]).optional(),
+  path: z.array(z.tuple([z.number(), z.number()])).min(2).optional(),
+});
+export type KnownPlace = z.infer<typeof KnownPlaceSchema>;
+
+export const PlaceFileSchema = z.object({
+  /** Names that always mean the town, not the station or wood called the same. */
+  towns: z.array(z.string()),
+  places: z.array(KnownPlaceSchema),
+});
 
 const PointGeometry = z.object({ type: z.literal("Point"), coordinates: z.tuple([z.number(), z.number()]) });
 

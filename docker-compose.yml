@@ -29,8 +29,12 @@ services:
         required: false
     environment:
       BROUTER_URL: http://brouter:17777
+      ROUTING_ENGINE: ${ROUTING_ENGINE:-brouter}
+      ROADS_FILE: /data/roads/ile-de-france.bin
       OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
       OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:3b}
+    volumes:
+      - ./data/roads:/data/roads:ro
     # Starts without waiting: until BRouter has its data, route requests fail with a clear message.
     depends_on:
       - brouter
@@ -57,6 +61,16 @@ services:
     volumes:
       - ./data/climbs:/out
       - climbs-cache:/tools/cache
+
+  # Rebuilds data/places from OpenStreetMap and tools/places/cycling.json: docker compose run --rm --build places
+  places:
+    build: tools/places
+    profiles: ["tools"]
+    command: ["--climbs", "/climbs/ile-de-france.json", "--out", "/out/ile-de-france.json"]
+    volumes:
+      - ./data/places:/out
+      - ./data/climbs:/climbs:ro
+      - roads-cache:/tools/cache
 
   # Builds data/roads from OpenStreetMap and IGN elevation: docker compose run --rm roads
   roads:

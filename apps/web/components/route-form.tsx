@@ -4,7 +4,7 @@ import type { Bike, Compass } from "@find-my-path/shared";
 import * as Switch from "@radix-ui/react-switch";
 import * as ToggleGroup from "@radix-ui/react-toggle-group";
 import type { ReactNode } from "react";
-import type { RouteForm } from "@/lib/form";
+import { MAX_TIMES, type RouteForm } from "@/lib/form";
 
 interface Props {
   form: RouteForm;
@@ -77,7 +77,7 @@ export function RouteFormFields({ form, onChange, onSubmit, busy }: Props) {
       <fieldset className="flex flex-col gap-2">
         <legend className="mb-1 text-xs font-medium text-ink-2">Pass through</legend>
         {form.via.map((v, i) => (
-          <div key={i} className="flex gap-2">
+          <div key={i} className="flex flex-wrap items-center gap-2">
             <input
               aria-label={`Stop ${i + 1}`}
               className={inputClass}
@@ -87,16 +87,31 @@ export function RouteFormFields({ form, onChange, onSubmit, busy }: Props) {
             />
             <select
               aria-label={`Stop ${i + 1} type`}
-              className="rounded-md border border-line bg-surface px-2 text-sm text-ink"
+              className="rounded-md border border-line bg-surface px-2 py-1 text-sm text-ink"
               value={v.kind}
               onChange={(e) => set("via", form.via.map((x, j) => (j === i ? { ...x, kind: e.target.value as "point" | "area" } : x)))}
             >
               <option value="point">Point</option>
               <option value="area">Area</option>
             </select>
+            <label className="flex items-center gap-2 text-sm text-ink-2">
+              Ride it
+              <input
+                aria-label={`Times to ride stop ${i + 1}`}
+                title="Laps of a ring, or times up a climb"
+                type="number"
+                inputMode="numeric"
+                min={1}
+                max={MAX_TIMES}
+                className="w-14 shrink-0 rounded-md border border-line bg-surface px-2 py-1 text-sm text-ink tabular-nums focus-visible:border-brand"
+                value={v.times}
+                onChange={(e) => set("via", form.via.map((x, j) => (j === i ? { ...x, times: e.target.value } : x)))}
+              />
+              times
+            </label>
             <button
               type="button"
-              className="rounded-md px-2 text-sm text-ink-2 hover:bg-line"
+              className="ml-auto rounded-md px-2 text-sm text-ink-2 hover:bg-line"
               aria-label={`Remove stop ${i + 1}`}
               onClick={() => set("via", form.via.filter((_, j) => j !== i))}
             >
@@ -107,7 +122,7 @@ export function RouteFormFields({ form, onChange, onSubmit, busy }: Props) {
         <button
           type="button"
           className="self-start text-sm font-medium text-brand underline-offset-4 hover:underline"
-          onClick={() => set("via", [...form.via, { text: "", kind: "point" }])}
+          onClick={() => set("via", [...form.via, { text: "", kind: "point", times: "1" }])}
         >
           Add a stop
         </button>

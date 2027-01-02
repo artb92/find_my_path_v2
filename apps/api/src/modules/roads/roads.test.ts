@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { loadRoadNetwork } from "./index";
+import { loadRoadNetwork, openRoadRouter } from "./index";
 import { ROAD_ARRAYS } from "./roads.schema";
 
 const SIZES = { u1: 1, u2: 2, u4: 4, i2: 2, i4: 4, f4: 4 };
@@ -39,6 +39,11 @@ describe("loadRoadNetwork", () => {
     const roads = await load(fileBytes());
     expect(roads.classes).toEqual(["primary"]);
     for (const name of Object.keys(ROAD_ARRAYS) as (keyof typeof ROAD_ARRAYS)[]) expect([...roads[name]], name).toEqual([1, 2, 3]);
+  });
+
+  it("starts without the file and says how to build it", async () => {
+    const router = await openRoadRouter(join(folder, "missing.bin"));
+    await expect(router.route([], "road")).rejects.toMatchObject({ code: "upstream_unavailable", message: expect.stringContaining("docker compose run --rm roads") });
   });
 
   it("refuses a file that isn't a road network, or misses an array", async () => {

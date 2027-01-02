@@ -34,6 +34,17 @@ function haversineKm(a: LatLon, b: LatLon) {
 
 const percent = (share: number) => `${Math.round(share * 100)}%`;
 const closestKm = (route: Route, p: LatLon) => Math.min(...route.track.map(([lon, lat]) => haversineKm(p, { lat, lon })));
+/** Times the route comes within 100 m of a spot, having been more than 400 m away in between. */
+function visitsTo(route: Route, p: LatLon): number {
+  let visits = 0;
+  let away = true;
+  for (const [lon, lat] of route.track) {
+    const km = haversineKm(p, { lat, lon });
+    if (away && km < 0.1) [visits, away] = [visits + 1, false];
+    else if (km > 0.4) away = true;
+  }
+  return visits;
+}
 const placeText = (ref: PlaceRef | null) => (ref === null ? null : ref.type === "pin" ? `pin:${ref.label}` : ref.text);
 const has = (text: string | null, name: string) => text !== null && text.toLowerCase().includes(name.toLowerCase());
 
@@ -70,6 +81,11 @@ function checkRoute(route: Route, c: AcceptanceCase): string[] {
   for (const p of c.passes ?? []) {
     const km = closestKm(route, p);
     if (km > (p.nearKm ?? 1.5)) problems.push(`passes ${km.toFixed(1)} km from ${p.name}`);
+  }
+  if (c.rides) {
+    const visits = visitsTo(route, c.rides);
+    // Other roads of the ride may come by once more.
+    if (visits < c.rides.times || visits > c.rides.times + 1) problems.push(`comes by ${c.rides.name} ${visits} times instead of ${c.rides.times}`);
   }
   for (const p of c.avoids ?? []) {
     const km = closestKm(route, p);

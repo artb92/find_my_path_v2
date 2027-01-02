@@ -17,6 +17,7 @@ const places = {
   meudon: place("Meudon", 48.8133, 2.2358),
   paris: place("Paris", 48.8566, 2.3522),
   "sèvres": place("Sèvres", 48.823, 2.211),
+  ring: { ...place("Ring", 48.77, 2.2), path: [[48.77, 2.2], [48.78, 2.21], [48.77, 2.22], [48.77, 2.2]].map(([lat, lon]) => ({ lat: lat!, lon: lon! })) },
 };
 
 /** Flat to the west, rolling hills (100 m waves every ~9 km) to the east of Versailles. */
@@ -78,6 +79,67 @@ const passesNear = (track: [number, number, number][], p: LatLon, withinM = 200)
   track.some(([lon, lat]) => haversineM({ lat, lon }, p) < withinM);
 
 describe("planner", () => {
+  it("rides a ring all the way round, at any distance", async () => {
+    const { planner } = setup();
+    for (const distanceKm of [null, 60]) {
+      const route = await planner.plan(intent({ distanceKm, via: [{ place: text("ring"), kind: "point" }] }), []);
+      for (const p of places.ring.path) {
+        expect(Math.min(...route.track.map(([lon, lat]) => haversineM({ lat, lon }, p)))).toBeLessThan(50);
+      }
+      expect(route.waypoints.map((w) => w.name)).toEqual(["Versailles", "Ring"]);
+    }
+  });
+
+  /** Separate times the track comes within 50 m of a point. */
+  const visits = (track: [number, number, number][], p: LatLon) =>
+    track.filter(([lon, lat], i) => haversineM({ lat, lon }, p) < 50 && (i === 0 || haversineM({ lat: track[i - 1]![1], lon: track[i - 1]![0] }, p) >= 50)).length;
+
+  it("rides the laps asked, within the distance asked", async () => {
+    const { planner } = setup();
+    const ring = (times?: number) => [{ place: text("ring"), kind: "point" as const, times }];
+    const once = await planner.plan(intent({ via: ring() }), []);
+    const thrice = await planner.plan(intent({ via: ring(3) }), []);
+    const lapM = haversineM(places.ring.path[0]!, places.ring.path[1]!) + haversineM(places.ring.path[1]!, places.ring.path[2]!) + haversineM(places.ring.path[2]!, places.ring.path[0]!);
+    expect(visits(once.track, places.ring.path[1]!)).toBe(1);
+    expect(visits(thrice.track, places.ring.path[1]!)).toBe(3);
+    expect(thrice.distanceM - once.distanceM).toBeGreaterThan(1.9 * lapM);
+    expect(thrice.notes.join()).toContain("Ring: 3 laps");
+
+    const long = await planner.plan(intent({ distanceKm: 60, via: ring(3) }), []);
+    expect(visits(long.track, places.ring.path[1]!)).toBe(3);
+    expect(Math.abs(long.distanceM - 60_000)).toBeLessThan(6000);
+    expect(long.missed).toBeNull();
+  });
+
+  it("rides laps from the ring itself", async () => {
+    const { planner } = setup();
+    const route = await planner.plan(intent({ start: text("ring"), via: [{ place: text("ring"), kind: "point", times: 2 }] }), []);
+    expect(visits(route.track, places.ring.path[1]!)).toBe(2);
+  });
+
+  it("says so when the laps alone are longer than the distance asked", async () => {
+    const { planner } = setup();
+    const route = await planner.plan(intent({ distanceKm: 20, via: [{ place: text("ring"), kind: "point", times: 20 }] }), []);
+    expect(route.missed).toContain("riding the laps");
+  });
+
+  it("climbs the best hill around a place that has no known lap, as often as asked", async () => {
+    const climbs = easternClimbs();
+    const [lon, lat] = climbs[0]!.path[0]!;
+    const [topLon, topLat] = climbs[0]!.path.at(-1)!;
+    const { planner } = setup(hillsToTheEast, climbs);
+    const hill = { type: "pin" as const, label: "A" };
+    const route = await planner.plan(intent({ via: [{ place: hill, kind: "point", times: 4 }] }), [{ label: "A", lat, lon }]);
+    expect(visits(route.track, { lon: topLon, lat: topLat })).toBe(4);
+    expect(route.notes.join()).toContain("climbed 4 times");
+  });
+
+  it("passes once, and says so, where there is nothing to ride again", async () => {
+    const { planner } = setup();
+    const route = await planner.plan(intent({ via: [{ place: text("Saclay"), kind: "point", times: 3 }] }), []);
+    expect(route.notes.join()).toContain("passes it once instead of 3 times");
+  });
+
   it("routes from A to B", async () => {
     const { planner } = setup();
     const route = await planner.plan(intent({ end: text("Rambouillet") }), []);
@@ -256,7 +318,7 @@ describe("planner", () => {
 
   it("stops starting new routing calls once the time budget is spent", async () => {
     const fake = createFakeRoutingAdapter(hillsToTheEast);
-    const slowRouting = { route: async (...args: Parameters<typeof fake.route>) => (await sleep(40), fake.route(...args)) };
+    const slowRouting = { credit: fake.credit, route: async (...args: Parameters<typeof fake.route>) => (await sleep(40), fake.route(...args)) };
     const geocoding = createGeocodingService({
       ban: createFakeGeocoder(places),
       photon: createFakeGeocoder(places),
@@ -272,6 +334,7 @@ describe("planner", () => {
   it("drops routing calls still running at the cutoff and keeps the route already found", async () => {
     const fake = createFakeRoutingAdapter();
     const hangingRouting = {
+      credit: fake.credit,
       route: async (...args: Parameters<typeof fake.route>) => {
         if (fake.calls.length === 0) return fake.route(...args);
         const signal = args[2]?.signal;
