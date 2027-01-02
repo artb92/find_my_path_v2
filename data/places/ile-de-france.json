@@ -8,7 +8,7 @@
 {"name":"Stèle Jacques Anquetil","aliases":["Stèle Anquetil"],"lon":2.10334,"lat":48.73269,"kind":"poi","rank":2},
 {"name":"Vallée de Chevreuse","aliases":["Chevreuse Valley","Haute vallée de Chevreuse"],"lon":2.0408,"lat":48.70797,"kind":"area","rank":2,"bbox":[1.93,48.66,2.13,48.75]},
 {"name":"Côte de la Butte Montmartre","aliases":["Butte Montmartre","Montmartre","Rue Lepic"],"lon":2.3386,"lat":48.8868,"kind":"poi","rank":2,"path":[[2.3337,48.8848],[2.3386,48.8868]]},
-{"name":"Mont Valérien","aliases":["Côte du Mont Valérien"],"lon":2.2136,"lat":48.8728,"kind":"poi","rank":2,"path":[[2.2275,48.8701],[2.2136,48.8728]]},
+{"name":"Mont Valérien","aliases":["Côte du Mont Valérien"],"lon":2.21395,"lat":48.87094,"kind":"poi","rank":2,"path":[[2.2275,48.8701],[2.21395,48.87094]]},
 {"name":"Côte des Gardes","aliases":["Route des Gardes","Côte de Meudon","Meudon climb"],"lon":2.23013,"lat":48.81791,"kind":"poi","rank":2,"path":[[2.24875,48.81782],[2.23013,48.81791]]},
 {"name":"Côte du Pavé des Gardes","aliases":["Pavé des Gardes"],"lon":2.20432,"lat":48.80892,"kind":"poi","rank":2,"path":[[2.18537,48.80567],[2.20432,48.80892]]},
 {"name":"Côte du Cœur-Volant","aliases":["Cœur Volant"],"lon":2.10683,"lat":48.8575,"kind":"poi","rank":2,"path":[[2.10171,48.86713],[2.10683,48.8575]]},

@@ -1,5 +1,5 @@
 import type { ParseResponse, Pin, PlaceRef, RouteIntent } from "@find-my-path/shared";
-import { RouteIntentSchema } from "@find-my-path/shared";
+import { MAX_TIMES, RouteIntentSchema } from "@find-my-path/shared";
 import { DomainError } from "../../lib/errors";
 import type { IntentLlmAdapter } from "./intent.adapter";
 import { parseWithRules, type PlaceFinder } from "./intent.rules";
@@ -56,7 +56,7 @@ export function createIntentService({ llm, placeIn }: { llm: IntentLlmAdapter | 
       const intent: RouteIntent = {
         start: toPlace(raw.start, pins),
         end: loop || !raw.end ? null : toPlace(raw.end, pins),
-        via: via.map((v) => ({ place: toPlace(v.place, pins), kind: v.kind })),
+        via: via.map((v) => ({ place: toPlace(v.place, pins), kind: v.kind, ...(v.times && v.times > 1 ? { times: v.times } : {}) })),
         distanceKm: raw.distanceKm,
         elevationGainM: raw.elevationGainM,
         bike: raw.bike ?? DEFAULT_BIKE,
@@ -66,7 +66,7 @@ export function createIntentService({ llm, placeIn }: { llm: IntentLlmAdapter | 
       };
       const checked = RouteIntentSchema.safeParse(intent);
       if (!checked.success) {
-        throw new DomainError("intent_unclear", "Some of those numbers are out of range: distance 2–400 km, climbing up to 8000 m.");
+        throw new DomainError("intent_unclear", `Some of those numbers are out of range: distance 2–400 km, climbing up to 8000 m, up to ${MAX_TIMES} laps.`);
       }
       return { intent: checked.data, notes: raw.notes };
     },

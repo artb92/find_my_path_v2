@@ -6,7 +6,7 @@ export const LlmIntentSchema = z.object({
   start: z.string().nullable(),
   end: z.string().nullable(),
   loop: z.boolean(),
-  via: z.array(z.object({ place: z.string(), kind: z.enum(["point", "area"]) })),
+  via: z.array(z.object({ place: z.string(), kind: z.enum(["point", "area"]), times: z.number().optional() })),
   distanceKm: z.number().nullable(),
   elevationGainM: z.number().nullable(),
   bike: z.enum(["road", "gravel", "trekking"]).nullable(),

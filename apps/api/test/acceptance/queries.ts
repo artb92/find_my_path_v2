@@ -25,6 +25,8 @@ export interface AcceptanceCase {
   };
   /** Places the route must pass within `nearKm` of (default 1.5 km; areas need more). */
   passes?: (Place & { nearKm?: number })[];
+  /** A spot on a ring or at the top of a climb, and how many separate times the route must come by it. */
+  rides?: Place & { times: number };
   /** Places the route must stay at least 1 km away from. */
   avoids?: Place[];
   /** Loops only: the compass side the farthest point must be on, within 60°. */
@@ -56,6 +58,9 @@ const P = {
   vincennes: at("Château de Vincennes", 48.8428, 2.4357),
   bougival: at("Bougival", 48.8627, 2.1411),
   malmaison: at("Rueil-Malmaison", 48.8778, 2.1802),
+  longchampNorth: at("the north of the Longchamp ring", 48.864, 2.2355),
+  montValerienTop: at("the top of mont Valérien", 48.87094, 2.21395),
+  gardesTop: at("the top of the côte des Gardes", 48.81791, 2.23013),
   meudon: at("Meudon", 48.8125, 2.2375),
 };
 
@@ -134,6 +139,26 @@ export const CASES: AcceptanceCase[] = [
   { query: "boucle de 50 km depuis Saint-Germain-en-Laye par Bougival et Rueil-Malmaison", passes: [P.bougival, P.malmaison] },
 
   // Places cyclists know by name: rings are ridden round, climbs bottom to top.
+  {
+    query: "create a loop from Eiffel Tower , going to Anneau de Longchamp for 3 laps and back",
+    reads: { start: "Eiffel Tower", via: ["Longchamp"], outAndBack: true },
+    rides: { ...P.longchampNorth, times: 3 },
+  },
+  {
+    query: "do a route from Paris that goes 5 times through climb mont Valérien",
+    reads: { start: "Paris", via: ["mont Valérien"] },
+    rides: { ...P.montValerienTop, times: 5 },
+  },
+  {
+    query: "do a route that goes 4 times through climb Côte des Gardes",
+    reads: { start: "Côte des Gardes", via: ["Côte des Gardes"] },
+    rides: { ...P.gardesTop, times: 4 },
+  },
+  {
+    query: "boucle de 60 km depuis Versailles avec 900 m de D+, monter 4 fois la côte des Gardes",
+    reads: { start: "Versailles", via: ["côte des Gardes"], distanceKm: 60, elevationGainM: 900 },
+    rides: { ...P.gardesTop, times: 4 },
+  },
   {
     query: "create a loop from Eiffel Tower , going to Anneau de Longchamp and back",
     reads: { start: "Eiffel Tower", via: ["Longchamp"], outAndBack: true },

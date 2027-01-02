@@ -1,11 +1,14 @@
 import type { Bike, Compass, PlaceRef, RouteIntent, Via } from "@find-my-path/shared";
 
+/** The same limit as the API: importing it from the shared package would ship zod to the browser. */
+export const MAX_TIMES = 50;
+
 /** The editable version of a RouteIntent: every field as the rider types it. */
 export interface RouteForm {
   start: string;
   loop: boolean;
   end: string;
-  via: { text: string; kind: Via["kind"] }[];
+  via: { text: string; kind: Via["kind"]; times: string }[];
   distanceKm: string;
   elevationGainM: string;
   bike: Bike;
@@ -42,7 +45,7 @@ export function intentToForm(intent: RouteIntent): RouteForm {
     start: placeToText(intent.start),
     loop: intent.end === null,
     end: intent.end ? placeToText(intent.end) : "",
-    via: intent.via.map((v) => ({ text: placeToText(v.place), kind: v.kind })),
+    via: intent.via.map((v) => ({ text: placeToText(v.place), kind: v.kind, times: String(v.times ?? 1) })),
     distanceKm: intent.distanceKm?.toString() ?? "",
     elevationGainM: intent.elevationGainM?.toString() ?? "",
     bike: intent.bike,
@@ -60,10 +63,13 @@ export function formToIntent(form: RouteForm): RouteIntent | string {
   const elevationGainM = toNumber(form.elevationGainM);
   if (distanceKm !== null && !(distanceKm >= 2 && distanceKm <= 400)) return "Distance must be between 2 and 400 km.";
   if (elevationGainM !== null && !(elevationGainM >= 0 && elevationGainM <= 8000)) return "Climbing must be between 0 and 8000 m.";
+  const stops = form.via.filter((v) => v.text.trim());
+  const times = stops.map((v) => toNumber(v.times) ?? 1);
+  if (times.some((n) => !(Number.isInteger(n) && n >= 1 && n <= MAX_TIMES))) return `A stop can be ridden 1 to ${MAX_TIMES} times.`;
   return {
     start: textToPlace(form.start),
     end: form.loop ? null : textToPlace(form.end),
-    via: form.via.filter((v) => v.text.trim()).map((v) => ({ place: textToPlace(v.text), kind: v.kind })),
+    via: stops.map((v, i) => ({ place: textToPlace(v.text), kind: v.kind, ...(times[i]! > 1 ? { times: times[i]! } : {}) })),
     distanceKm,
     elevationGainM,
     bike: form.bike,
