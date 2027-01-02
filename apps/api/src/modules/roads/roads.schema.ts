@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-const ARRAY_TYPES = { u1: Uint8Array, u2: Uint16Array, u4: Uint32Array, i2: Int16Array, i4: Int32Array, f4: Float32Array };
+const ARRAY_TYPES = { u1: Uint8Array, u2: Uint16Array, u4: Uint32Array, i2: Int16Array, i4: Int32Array, f4: Float32Array } as const;
 
 /** Every array of the file, with the type tools/roads writes it in. */
 export const ROAD_ARRAYS = {
@@ -44,5 +44,5 @@ export const RoadHeaderSchema = z.object({
   arrays: z.array(z.object({ name: z.string(), type: z.string(), offset: z.number().int().multipleOf(8), length: z.number().int() })),
 });
 
-export const viewOf = (type: keyof typeof ARRAY_TYPES, buffer: ArrayBuffer, offset: number, length: number) =>
-  new ARRAY_TYPES[type](buffer, offset, length);
+export const viewOf = (type: keyof typeof ARRAY_TYPES, buffer: ArrayBufferLike, offset: number, length: number) =>
+  new (ARRAY_TYPES[type] as new (buffer: ArrayBufferLike, offset: number, length: number) => InstanceType<(typeof ARRAY_TYPES)[typeof type]>)(buffer, offset, length);

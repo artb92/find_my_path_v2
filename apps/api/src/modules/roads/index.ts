@@ -1,2 +1,3 @@
 export { loadRoadNetwork, type RoadNetwork } from "./roads.file";
-export { createRoadRouter, openRoadRouter } from "./roads.router";
+export { openRoadRouter } from "./roads.pool";
+export { createRoadRouter } from "./roads.router";

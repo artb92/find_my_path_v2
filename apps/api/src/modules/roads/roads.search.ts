@@ -2,11 +2,13 @@ import type { ArcCosts } from "./roads.costs";
 import { TRAFFIC_LIGHTS, type RoadGraph, type Snap } from "./roads.graph";
 
 /** In metres of quiet flat road. */
-const LIGHT_COST = 80;
+export const LIGHT_COST = 80;
 /** A right angle costs this much, anything gentler than 45° nothing. */
 const TURN_COST = 35;
 /** Turning back at a place to pass: only when going on would be a real detour. */
 const TURN_BACK_COST = 400;
+/** How many times its cost a road takes once the ride has been along it. */
+export const RIDDEN_COST = 4;
 
 export interface Leg {
   /** The arcs ridden, in order; the first and last ones only in part. */
@@ -15,7 +17,7 @@ export interface Leg {
 }
 
 /** A 4-way heap of arcs by estimated cost. Arcs are pushed again rather than moved. */
-function createQueue() {
+export function createQueue() {
   let keys = new Float64Array(1 << 16);
   let values = new Uint32Array(1 << 16);
   let size = 0;
@@ -88,9 +90,9 @@ export function createSearch(graph: RoadGraph) {
 
   /**
    * `blocked` edges are left out. `arrivedBy` is the arc ridden into the start, when the ride
-   * comes from somewhere: turning back there costs extra.
+   * comes from somewhere: turning back there costs extra. So does going again along `ridden` edges.
    */
-  return function cheapestLeg(start: Snap, end: Snap, { costs, lowest }: ArcCosts, { blocked, arrivedBy }: { blocked?: Set<number>; arrivedBy?: number } = {}): Leg | null {
+  return function cheapestLeg(start: Snap, end: Snap, { costs, lowest }: ArcCosts, { blocked, arrivedBy, ridden }: { blocked?: Set<number>; arrivedBy?: number; ridden?: Set<number> } = {}): Leg | null {
     search++;
     queue.clear();
     const endLon = end.lon * 1e6;
@@ -135,7 +137,7 @@ export function createSearch(graph: RoadGraph) {
           if (cost < best) [best, lastBefore, lastArc] = [cost, arc, next];
         }
         if (settledIn[next] === search) continue;
-        const cost = entering + costs[next]!;
+        const cost = entering + costs[next]! * (ridden?.has(next >> 1) ? RIDDEN_COST : 1);
         if (reachedIn[next] === search && cost >= costTo[next]!) continue;
         costTo[next] = cost;
         cameFrom[next] = arc;
@@ -144,8 +146,8 @@ export function createSearch(graph: RoadGraph) {
       }
     }
     if (lastArc === -1) return null;
-    const ridden = [lastArc];
-    for (let arc = lastBefore; arc !== -1; arc = cameFrom[arc]!) ridden.push(arc);
-    return { arcs: ridden.reverse(), cost: best };
+    const path = [lastArc];
+    for (let arc = lastBefore; arc !== -1; arc = cameFrom[arc]!) path.push(arc);
+    return { arcs: path.reverse(), cost: best };
   };
 }
