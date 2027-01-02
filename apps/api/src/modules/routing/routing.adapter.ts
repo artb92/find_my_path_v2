@@ -27,11 +27,25 @@ export interface RoutedTrack {
   trafficLights: number;
 }
 
+export interface LoopRequest {
+  /** The start, then the places to pass, in order. */
+  stops: LatLon[];
+  /** Legs to ride as they are, by the index of the stop they end at. */
+  fixed: number[];
+  distanceM: number;
+  climbM: number | null;
+  /** Compass bearing to head towards. */
+  headingDeg: number | null;
+  bike: Bike;
+}
+
 export interface RoutingAdapter {
   /** Who to credit for the roads and elevation. */
   credit: string;
   /** Rideable track through the given points, in order. */
   route(points: LatLon[], bike: Bike, options?: RouteOptions): Promise<RoutedTrack>;
+  /** Loops found on the road network itself, for engines that can. None when nothing fits. */
+  loops?(request: LoopRequest, options?: RouteOptions): Promise<RoutedTrack[]>;
 }
 
 /**

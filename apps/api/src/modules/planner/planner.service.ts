@@ -5,7 +5,7 @@ import type { ClimbIndex } from "../climbs";
 import type { GeocodedPlace, GeocodingService } from "../geocoding";
 import type { NoGoZone, Road, RoutedTrack, RoutingAdapter } from "../routing";
 import { angleDiffDeg, bearingDeg, destination, elevationStats, haversineM, localPlane, overlapRatio, pathLengthM, trackLengthM, trimSpurs } from "./planner.geometry";
-import { climbLaps, climbLoops, isLapShape, type ClimbShape } from "./planner.climbs";
+import { climbLaps, climbLoops, isLapShape, type ClimbShape, type LapShape } from "./planner.climbs";
 import { bentLegs, ellipseLoop, loopThrough, outAndBack, scaleForLength, type Shape } from "./planner.shapes";
 
 interface Deps {
@@ -38,6 +38,16 @@ const SAME_PLACE_M = 300;
 const CLIMB_AREA_M = 4000;
 /** A street or a pin this close to a known climb's foot means that climb. */
 const CLIMB_HERE_M = 800;
+/** When a loop search comes back short of the climbing asked, aim at most this many times higher. */
+const MAX_CLIMB_BOOST = 1.6;
+/** Metres up per metre ridden on ordinary roads around Paris. */
+const TYPICAL_CLIMB_PER_M = 0.008;
+/** Asked for more than this, a loop search looks for hills as hard as it can. */
+const HILLIEST_PER_M = 0.009;
+/** This close to the climbing asked, searching on isn't worth the wait. */
+const CLOSE_CLIMB_M = 50;
+/** Once past this, a loop that matches is good enough, even if another could come closer. */
+const SEARCH_ON_MS = 3500;
 
 interface Resolved extends LatLon {
   name: string;
@@ -70,6 +80,8 @@ interface Candidate {
   lightsPerKm: number;
   /** How far the loop's far side is from the direction asked, in degrees. */
   offCourseDeg: number;
+  /** Share on busy roads. */
+  busy: number;
   /** For laps, the routed pieces, so the laps can be ridden more or fewer times without routing again. */
   lapParts?: LapParts;
 }
@@ -100,10 +112,11 @@ function withinTolerance(c: Candidate, t: Targets) {
 
 /**
  * What the numbers can't say: a ride that stops at a light every few hundred metres through a
- * town centre, or a loop heading off to the side of the one asked, is worse than one that doesn't.
+ * town centre, one along busy roads, or a loop heading off to the side of the one asked, is worse
+ * than one that doesn't.
  */
 function ride(c: Candidate) {
-  return 0.2 * c.lightsPerKm + (0.3 * c.offCourseDeg) / 45;
+  return 0.2 * c.lightsPerKm + 1.5 * c.busy + (0.3 * c.offCourseDeg) / 45;
 }
 
 /** Every lap up the same hill makes a ride a bit duller than one over different climbs. */
@@ -258,14 +271,15 @@ export function createPlannerService({ geocoding, routing, budgetMs = PLAN_BUDGE
         const limit = createLimiter(PARALLEL_ROUTES);
         // Trimming and laps keep the router's own points, so the road each one is on is found again by identity.
         const roadTo = new WeakMap<TrackPoint, Road>();
+        const keepRoads = (routed: RoutedTrack): LapPart => {
+          routed.track.forEach((p, i) => roadTo.set(p, routed.roads[i]!));
+          return routed;
+        };
         const route = (points: LatLon[]): Promise<LapPart> =>
           limit(() => {
             routingCalls++;
             return routing.route(withoutRepeats(points), intent.bike, { avoid: zones, signal: routeSignal });
-          }).then((routed) => {
-            routed.track.forEach((p, i) => roadTo.set(p, routed.roads[i]!));
-            return routed;
-          });
+          }).then(keepRoads);
         // One lap is routed once per hill and ridden as many times as asked.
         const lapRoutes = new Map<string, ReturnType<typeof route>>();
         function routeLap(lap: LatLon[]) {
@@ -347,6 +361,7 @@ export function createPlannerService({ geocoding, routing, budgetMs = PLAN_BUDGE
             roadFactor: lengthM / straightM,
             lightsPerKm: routed.trafficLights / Math.max(lengthM / 1000, 1),
             offCourseDeg: headingDeg === null ? 0 : angleDiffDeg(bearingDeg(start, farthestFrom(start, track)), headingDeg),
+            busy: rideQuality(track, roadTo).busy,
             lapParts,
           };
         }
@@ -419,7 +434,81 @@ export function createPlannerService({ geocoding, routing, budgetMs = PLAN_BUDGE
         const worthTrying = lapShapes.length
           ? climbShapes.filter((shape) => shape.climbs.reduce((sum, c) => sum + c.gainM, 0) >= 0.35 * targets.elevationM!)
           : climbShapes;
-        const starts = buildStarts({
+        const loops = isLoop && targets.distanceM && !intent.outAndBack ? routing.loops : undefined;
+        /** Loops from an engine that finds them on the road network itself. */
+        async function searchLoops(stops: LatLon[], straight: Set<number>, aim: { distanceM: number; climbM: number | null }): Promise<LapPart[]> {
+          routingCalls++;
+          try {
+            const request = { stops, fixed: [...straight], ...aim, headingDeg, bike: intent.bike };
+            return (await loops!(request, { avoid: zones, signal: routeSignal })).map(keepRoads);
+          } catch (err) {
+            if (cutoff.signal.aborted && !signal?.aborted) return [];
+            if (!(err instanceof DomainError) || err.code !== "no_route") throw err;
+            noRoute ??= err;
+            return [];
+          }
+        }
+        const counting = (candidates: (Candidate | null)[]) => {
+          const usable = candidates.filter((c) => c !== null);
+          found += usable.length;
+          return usable;
+        };
+        async function roundLoops(climbM: number | null): Promise<Candidate[]> {
+          const stops = [start, ...through];
+          const shape: Shape = { label: "found on the network", waypoints: () => stops, minScale: 0, maxScale: 0 };
+          const tracks = await searchLoops(stops, fixed, { distanceM: targets.distanceM!, climbM });
+          return counting(tracks.map((t) => candidate(shape, 0, stops, t)));
+        }
+        /** A loop by way of a hill, with laps of it for the climbing that roads giving `perM` metres up per metre can't. */
+        async function hillLoops(hill: LapShape, perM: number): Promise<Candidate[]> {
+          const { lap } = hill.parts(hill.waypoints(0));
+          const once = await routeLap(lap).catch((err: unknown) => {
+            if (err instanceof DomainError && err.code === "no_route") return null;
+            throw err;
+          });
+          if (!once) return [];
+          const [distanceM, climbM] = [targets.distanceM!, targets.elevationM!];
+          const [lapM, lapUpM] = [trackLengthM(once.track), elevationStats(once.track).ascentM];
+          const wanted = Math.round((climbM - distanceM * perM) / Math.max(lapUpM - lapM * perM, 1));
+          const extra = Math.min(hill.maxLaps - 1, Math.max(0, wanted));
+          const path = lap.slice(0, -1);
+          const stops = [start, ...(intent.via[0]?.kind === "point" ? through : []), ...path];
+          const straight = new Set([...fixed, ...path.slice(1).map((_, i) => stops.length - path.length + 1 + i)]);
+          const tracks = await searchLoops(stops, straight, { distanceM: distanceM - extra * lapM, climbM: Math.max(0, climbM - extra * lapUpM) });
+          return counting(
+            tracks.map((t) => {
+              const c = candidate({ ...hill, waypoints: () => stops, minScale: 0, maxScale: 0 }, 0, stops, t);
+              if (!c) return null;
+              // The ride is never exactly what was aimed for: settle the laps on the one found.
+              const miss = (laps: number) => closeness({ ...c, lengthM: c.lengthM + laps * lapM, ascentM: c.ascentM + laps * lapUpM });
+              const laps = Array.from({ length: extra + 3 }, (_, n) => n).reduce((best, n) => (miss(n) < miss(best) ? n : best), 0);
+              const track = addLaps(c.track, { once: once.track, extra: laps, foot: path[0]! });
+              const shape = { ...c.shape, laps: laps + 1 };
+              return { ...c, shape, track, lengthM: trackLengthM(track), ...elevationStats(track) };
+            }),
+          );
+        }
+        const searchHills = async (perM: number) => (await mapWithConcurrency(lapShapes, lapShapes.length, (hill) => hillLoops(hill, perM))).flat();
+
+        const closeEnough = (c: Candidate) => withinTolerance(c, targets) && (targets.elevationM === null || Math.abs(c.ascentM - targets.elevationM) <= Math.max((TOLERANCE.elevation / 2) * targets.elevationM, CLOSE_CLIMB_M));
+        const hilly = targets.elevationM !== null && targets.distanceM !== null && targets.elevationM > HILLIEST_PER_M * targets.distanceM;
+        // A hill the rider named, with that much climbing, is one to ride again.
+        const lapsFirst = hilly && via.length > 0;
+        let direct = loops ? (await Promise.all([roundLoops(targets.elevationM), lapsFirst ? searchHills(TYPICAL_CLIMB_PER_M) : []])).flat() : [];
+        const near = direct.filter((c) => distanceError(c, targets) <= TOLERANCE.distance);
+        const matched = direct.some((c) => withinTolerance(c, targets));
+        if (near.length && targets.elevationM !== null && !direct.some(closeEnough) && !(matched && Date.now() - startedAt > SEARCH_ON_MS) && !outOfTime()) {
+          // Roads add up to more climbing than a ride over them records, so ask for what was missing.
+          const climbed = Math.max(...near.map((c) => c.ascentM), 1);
+          const boost = Math.min(MAX_CLIMB_BOOST, Math.max(0.5, targets.elevationM / climbed));
+          const more = await Promise.all([
+            // Past a certain point the search already takes every hill it can.
+            hilly ? [] : roundLoops(boost * targets.elevationM),
+            lapsFirst || climbed > targets.elevationM || (matched && !hilly) ? [] : searchHills(climbed / targets.distanceM!),
+          ]);
+          direct = [...direct, ...more.flat()];
+        }
+        const starts = direct.length ? [] : buildStarts({
           start: start,
           anchors,
           isLoop,
@@ -432,14 +521,16 @@ export function createPlannerService({ geocoding, routing, budgetMs = PLAN_BUDGE
           // Laps where the rider asked for them come first; otherwise both kinds get tried early.
           climbShapes: via.length ? [...lapShapes, ...worthTrying] : interleave(worthTrying, lapShapes),
         });
-        const firstRound = (
-          await mapWithConcurrency(starts, PARALLEL_ROUTES, async ({ shape, scale }) => {
+        async function tryShapes(shapes: { shape: Shape; scale?: number }[]): Promise<Candidate[]> {
+          const tried = await mapWithConcurrency(shapes, PARALLEL_ROUTES, async ({ shape, scale }) => {
             if (found > 0 && outOfTime()) return null;
             const c = await evaluate(shape, scale ?? scaleForLength(shape, (targets.distanceM ?? 0) / INITIAL_ROAD_FACTOR));
             if (c) found++;
             return c && bestLaps(c);
-          })
-        ).filter((c): c is Candidate => c !== null);
+          });
+          return tried.filter((c) => c !== null);
+        }
+        const firstRound = [...direct, ...(await tryShapes(starts))];
         if (firstRound.length === 0) {
           const around = zones.length ? ` that stays out of ${zones.map((z) => z.name).join(" and ")}` : "";
           throw noRoute ?? new DomainError("no_route", `We couldn't find a rideable route here${around}.`);
@@ -512,7 +603,7 @@ const withoutRepeats = (points: LatLon[]) => {
 };
 
 /** Rides the laps where the track first comes by the place they begin at. */
-function addLaps(track: TrackPoint[], { once, extra, foot }: Laps): TrackPoint[] {
+function addLaps(track: TrackPoint[], { once, extra, foot }: Omit<Laps, "note">): TrackPoint[] {
   const distances = track.map(([lon, lat]) => haversineM(foot, { lat, lon }));
   const at = distances.indexOf(Math.min(...distances));
   return [...track.slice(0, at + 1), ...Array.from({ length: extra }, () => once.slice(1)).flat(), ...track.slice(at + 1)];

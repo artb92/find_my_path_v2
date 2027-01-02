@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch --env-file-if-exists=../../.env src/server.ts",
-    "build": "esbuild src/server.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/server.js --banner:js=\"import{createRequire}from'module';const require=createRequire(import.meta.url);\"",
+    "build": "esbuild src/server.ts src/modules/roads/roads.worker.ts --bundle --platform=node --target=node22 --format=esm --outdir=dist --entry-names=[name] --banner:js=\"import{createRequire}from'module';const require=createRequire(import.meta.url);\"",
     "start": "node dist/server.js",
     "typecheck": "tsc -p tsconfig.json",
     "test:acceptance": "tsx test/acceptance/run.ts"

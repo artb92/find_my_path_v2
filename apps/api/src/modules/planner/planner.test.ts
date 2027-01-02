@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { DomainError } from "../../lib/errors";
 import { createFakeGeocoder, createGeocodingService, type GeocodedPlace } from "../geocoding";
 import { createClimbIndex, type Climb } from "../climbs";
-import { createFakeRoutingAdapter } from "../routing";
+import { createFakeRoutingAdapter, type LoopRequest, type RoutedTrack } from "../routing";
 import { haversineM, localPlane, overlapRatio } from "./planner.geometry";
 import { createPlannerService, TOLERANCE } from "./planner.service";
 import { loopThrough, scaleForLength } from "./planner.shapes";
@@ -58,7 +58,7 @@ function setup(elevationAt?: (p: LatLon) => number, climbs: Climb[] = []) {
     serviceArea: { bbox: [1.44, 48.12, 3.56, 49.24], name: "Île-de-France" },
   });
   const routing = createFakeRoutingAdapter(elevationAt);
-  return { planner: createPlannerService({ geocoding, routing, climbs: createClimbIndex(climbs) }), routing };
+  return { planner: createPlannerService({ geocoding, routing, climbs: createClimbIndex(climbs) }), routing, geocoding };
 }
 
 const text = (t: string) => ({ type: "text" as const, text: t });
@@ -371,5 +371,51 @@ describe("loopThrough", () => {
       const offsets = points.map(plane.toXY).map(({ x, y }) => ((v.x * y - v.y * x) / Math.hypot(v.x, v.y)) * side);
       expect(Math.max(...offsets)).toBeGreaterThan(3 * -Math.min(...offsets));
     }
+  });
+});
+
+describe("planner with an engine that finds loops itself", () => {
+  /** A there-and-back of the distance asked, climbing what `climbs` makes of the climbing asked. */
+  function setupLoops(climbs: (request: LoopRequest) => number, known: Climb[] = []) {
+    const { geocoding, routing } = setup(hillsToTheEast);
+    const asked: LoopRequest[] = [];
+    const loops = async (request: LoopRequest): Promise<RoutedTrack[]> => {
+      asked.push(request);
+      const plane = localPlane(request.stops[0]!);
+      const side = request.distanceM / 4;
+      const corners = [[0, 0], [0, side], [side, side], [side, 0], [0, 0]].map(([x, y]) => plane.toLatLon({ x: x!, y: y! }));
+      const routed = await routing.route([...request.stops, ...corners], request.bike);
+      const top = climbs(request);
+      return [{ ...routed, track: routed.track.map(([lon, lat], i) => [lon, lat, (top * i) / routed.track.length]) }];
+    };
+    return { asked, routing, planner: createPlannerService({ geocoding, routing: { ...routing, loops }, climbs: createClimbIndex(known) }) };
+  }
+
+  it("uses the loops found, and draws none of its own", async () => {
+    const { planner, asked, routing } = setupLoops(() => 0);
+    const route = await planner.plan(intent({ distanceKm: 40, direction: "N" }), []);
+    expect(asked).toMatchObject([{ distanceM: 40_000, climbM: null, headingDeg: 0, fixed: [] }]);
+    expect(route.missed).toBeNull();
+    expect(routing.calls).toHaveLength(1);
+  });
+
+  it("aims higher when the loops found don't climb enough", async () => {
+    const { planner, asked } = setupLoops((r) => 0.7 * r.climbM!);
+    const route = await planner.plan(intent({ distanceKm: 60, elevationGainM: 400 }), []);
+    expect(asked).toHaveLength(2);
+    expect(asked[1]!.climbM).toBeGreaterThan(500);
+    expect(Math.abs(route.ascentM - 400)).toBeLessThan(60);
+  });
+
+  it("adds laps of a hill when roads alone can't climb enough", async () => {
+    const { planner } = setupLoops(() => 100, easternClimbs());
+    const route = await planner.plan(intent({ distanceKm: 80, elevationGainM: 900 }), []);
+    expect(route.notes.join()).toMatch(/ridden \d+ times/);
+  });
+
+  it("draws loops itself when the engine finds none", async () => {
+    const { geocoding, routing } = setup();
+    const planner = createPlannerService({ geocoding, routing: { ...routing, loops: async () => [] } });
+    expect((await planner.plan(intent({ distanceKm: 40 }), [])).missed).toBeNull();
   });
 });

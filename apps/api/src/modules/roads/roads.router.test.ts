@@ -1,7 +1,8 @@
-import type { LatLon } from "@find-my-path/shared";
+import type { LatLon, TrackPoint } from "@find-my-path/shared";
 import { describe, expect, it } from "vitest";
-import type { RoadNetwork } from "./index";
-import { createRoadRouter } from "./index";
+import type { LoopRequest, NoGoZone } from "../routing";
+import { createRoadRouter, type RoadNetwork } from "./index";
+import { LOOP_PARTS } from "./roads.router";
 
 const CLASSES = ["secondary", "residential", "track"];
 const SURFACES = ["paved", "cobbles", "good_gravel", "rough"];
@@ -73,14 +74,17 @@ const round: Street[] = [
   { from: [2, 1], to: B },
 ];
 
-async function ride(net: RoadNetwork, spots: Spot[], options?: Parameters<ReturnType<typeof createRoadRouter>["route"]>[2], bike: "road" | "gravel" = "road") {
-  const routed = await createRoadRouter(net).route(spots.map(place), bike, options);
-  const lats = routed.track.map(([, lat]) => (lat - 48.5) / KM_LAT);
-  const km = routed.track.reduce((sum, [lon, lat], i) => {
-    const [fromLon, fromLat] = routed.track[i - 1] ?? [lon, lat];
+const kmOf = (track: TrackPoint[]) =>
+  track.reduce((sum, [lon, lat], i) => {
+    const [fromLon, fromLat] = track[i - 1] ?? [lon, lat];
     return sum + Math.hypot((lon - fromLon) / KM_LON, (lat - fromLat) / KM_LAT);
   }, 0);
-  return { ...routed, km, goesRound: Math.max(...lats) > 0.9 };
+const climbOf = (track: TrackPoint[]) => track.reduce((sum, p, i) => sum + Math.max(0, p[2] - (track[i - 1]?.[2] ?? p[2])), 0);
+
+async function ride(net: RoadNetwork, spots: Spot[], avoid?: NoGoZone[], bike: "road" | "gravel" = "road") {
+  const routed = createRoadRouter(net).route(spots.map(place), bike, avoid);
+  const lats = routed.track.map(([, lat]) => (lat - 48.5) / KM_LAT);
+  return { ...routed, km: kmOf(routed.track), goesRound: Math.max(...lats) > 0.9 };
 }
 
 describe("createRoadRouter", () => {
@@ -116,14 +120,14 @@ describe("createRoadRouter", () => {
 
   it("stays out of places to avoid", async () => {
     const net = network([...direct(), ...round]);
-    expect((await ride(net, [A, B], { avoid: [{ ...place(M), radiusM: 300 }] })).goesRound).toBe(true);
-    await expect(ride(network(direct()), [A, B], { avoid: [{ ...place(M), radiusM: 300 }] })).rejects.toMatchObject({ code: "no_route" });
+    expect((await ride(net, [A, B], [{ ...place(M), radiusM: 300 }])).goesRound).toBe(true);
+    await expect(ride(network(direct()), [A, B], [{ ...place(M), radiusM: 300 }])).rejects.toMatchObject({ code: "no_route" });
   });
 
   it("picks the road that suits the bike", async () => {
     const net = network([...direct({ kind: "track", surface: "rough" }), ...round]);
     expect((await ride(net, [A, B])).goesRound).toBe(true);
-    const gravel = await ride(net, [A, B], {}, "gravel");
+    const gravel = await ride(net, [A, B], [], "gravel");
     expect(gravel.goesRound).toBe(false);
     expect(gravel.roads[5]).toEqual({ busy: false, unpaved: true });
   });
@@ -151,7 +155,56 @@ describe("createRoadRouter", () => {
     await expect(ride(network(direct()), [A, [1, 5]])).rejects.toMatchObject({ code: "no_route" });
   });
 
-  it("stops between legs when the request is dropped", async () => {
-    await expect(ride(network(direct()), [A, B], { signal: AbortSignal.abort() })).rejects.toThrow();
+  describe("loops", () => {
+    /** Streets every kilometre, 9 by 9; the ones in the east climb. */
+    const town = (street: (from: Spot, to: Spot) => Partial<Street> = () => ({})) => {
+      const streets: Street[] = [];
+      for (let x = 0; x <= 8; x++) {
+        for (let y = 0; y <= 8; y++) {
+          for (const to of [[x + 1, y], [x, y + 1]] as Spot[]) if (to[0] <= 8 && to[1] <= 8) streets.push({ from: [x, y], to, ...street([x, y], to) });
+        }
+      }
+      return network(streets);
+    };
+    const start: Spot = [4, 4];
+    const search = (net: RoadNetwork, over: Partial<LoopRequest> = {}) => {
+      const router = createRoadRouter(net);
+      const request: LoopRequest = { stops: [place(start)], fixed: [], distanceM: 16_000, climbM: null, headingDeg: null, bike: "road", ...over };
+      return Array.from({ length: LOOP_PARTS }, (_, part) => router.loops(request, [], part)).flat();
+    };
+    const spotsOf = (track: TrackPoint[]) => track.map(([lon, lat]) => [(lon - 2) / KM_LON, (lat - 48.5) / KM_LAT] as Spot);
+
+    it("gives closed loops of the distance asked, without riding a street twice", () => {
+      const loops = search(town());
+      expect(loops.length).toBeGreaterThan(3);
+      for (const { track } of loops) {
+        expect(track.at(-1)!.slice(0, 2)).toEqual(track[0]!.slice(0, 2));
+        expect(Math.abs(kmOf(track) - 16)).toBeLessThan(2.1);
+        const points = track.map((p) => p.slice(0, 2).join());
+        expect(new Set(points).size).toBeGreaterThan(0.85 * points.length);
+      }
+    });
+
+    it("heads where it's asked to", () => {
+      const loops = search(town(), { headingDeg: 0, distanceM: 12_000 });
+      expect(loops.length).toBeGreaterThan(0);
+      for (const { track } of loops) expect(Math.max(...spotsOf(track).map(([, y]) => y))).toBeGreaterThan(6);
+    });
+
+    it("lets out a leg to make up the distance through the places to pass", () => {
+      const loops = search(town(), { stops: [place(start), place([6, 4])] });
+      expect(loops.length).toBeGreaterThan(0);
+      for (const { track } of loops) {
+        expect(Math.min(...spotsOf(track).map(([x, y]) => Math.hypot(x - 6, y - 4)))).toBeLessThan(0.05);
+      }
+      expect(Math.min(...loops.map(({ track }) => Math.abs(kmOf(track) - 16)))).toBeLessThan(2.1);
+    });
+
+    it("finds the hills when climbing is asked", () => {
+      // Every street going north climbs, east of the start only.
+      const hills = town(([x], to) => (x > 4 && to[0] === x ? { climbM: 50 } : {}));
+      const most = (climbM: number | null) => Math.max(...search(hills, { climbM }).map(({ track }) => climbOf(track)));
+      expect(most(200)).toBeGreaterThanOrEqual(150);
+    });
   });
 });

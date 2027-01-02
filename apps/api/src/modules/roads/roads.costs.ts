@@ -37,12 +37,21 @@ const CYCLE_ROUTE_BONUS = 0.93;
 const FAST = 70;
 const FAST_PENALTY = 1.15;
 
-/** What riding each arc costs this bike, in metres of quiet flat road; the lowest cost per metre bounds the search. */
-export function arcCosts({ net, arcs }: RoadGraph, bike: Bike) {
-  const { classes, surfaces, climbing } = TASTES[bike];
+/** However much climbing is wanted, a metre still costs this share of what it does on the flat. */
+const LEAST_SHARE = 0.35;
+/** No ride is all steep climbs. Counting on this much instead makes searches for hills several times faster. */
+const HILLY_SHARE = 0.7;
+
+/**
+ * What riding each arc costs this bike, in metres of quiet flat road; the lowest cost per metre guides
+ * the search. `climbing` replaces what a metre up costs: below zero, hills are sought out.
+ */
+export function arcCosts({ net, arcs }: RoadGraph, bike: Bike, climbing = TASTES[bike].climbing) {
+  const { classes, surfaces } = TASTES[bike];
   const byClass = net.classes.map((name) => classes[name]!);
   const bySurface = net.surfaces.map((name) => surfaces[name]!);
   const costs = new Float32Array(arcs);
+  const flat = new Float32Array(arcs / 2);
   let lowest = Infinity;
   for (let e = 0; e < arcs / 2; e++) {
     const flags = net.edgeFlags[e]!;
@@ -52,11 +61,11 @@ export function arcCosts({ net, arcs }: RoadGraph, bike: Bike) {
     if (flags & CYCLE_ROUTE) perMetre *= CYCLE_ROUTE_BONUS;
     perMetre *= bySurface[net.edgeSurface[e]!]!;
     lowest = Math.min(lowest, perMetre);
-    const flat = net.edgeLengthM[e]! * perMetre;
-    costs[2 * e] = flat + (climbing * net.edgeUpDm[e]!) / 10;
-    costs[2 * e + 1] = flat + (climbing * net.edgeDownDm[e]!) / 10;
+    flat[e] = net.edgeLengthM[e]! * perMetre;
+    costs[2 * e] = Math.max(LEAST_SHARE * flat[e]!, flat[e]! + (climbing * net.edgeUpDm[e]!) / 10);
+    costs[2 * e + 1] = Math.max(LEAST_SHARE * flat[e]!, flat[e]! + (climbing * net.edgeDownDm[e]!) / 10);
   }
-  return { costs, lowest };
+  return { costs, flat, lowest: climbing < 0 ? HILLY_SHARE * lowest : lowest };
 }
 
 export type ArcCosts = ReturnType<typeof arcCosts>;

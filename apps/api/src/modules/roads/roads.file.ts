@@ -7,12 +7,12 @@ const PREFIX_BYTES = MAGIC.length + 4;
 
 export type RoadNetwork = RoadArrays & Omit<z.infer<typeof RoadHeaderSchema>, "version" | "arrays">;
 
-/** Loads the file tools/roads builds. The arrays are views on one buffer, so nothing is copied or parsed. */
+/** Loads the file tools/roads builds. The arrays are views on one buffer, so nothing is copied or parsed, and threads share it. */
 export async function loadRoadNetwork(path: string): Promise<RoadNetwork> {
   const file = await open(path);
   try {
     const { size } = await file.stat();
-    const buffer = new ArrayBuffer(size);
+    const buffer = new SharedArrayBuffer(size);
     const bytes = Buffer.from(buffer);
     for (let at = 0; at < size; ) {
       const { bytesRead } = await file.read(bytes, at, size - at, at);
